@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
 """
 Generate light and dark animated GitHub Contribution Snake SVGs.
-- Solid, continuous blue snake body that grows as it eats contribution cells
+- Solid, continuous blue snake body that moves at a relaxed pace and grows as it eats
 - Smooth, momentum-preserving pathfinding (straight runs, minimal turns) with varied routes per round
 - Falls back to spawning red apples if the user has 0 (or very few) contributions
-- Intentionally bonks into itself, displays a clean score-only Game Over card, and plays a
-  longer full-screen fold-up / unfold transition before the next round (zero post-death flash)
+- Intentionally bonks into itself, slowly dissolves the full screen to pure black with a retro
+  8-bit chromatic-aberration GAME OVER + score screen, then folds/flips shut before restarting
 - Zero external dependencies (Python 3 standard library only)
 """
 
@@ -37,13 +37,7 @@ THEMES = {
         "spark": "#f59e0b",
         "apple": "#ef4444",
         "apple_leaf": "#22c55e",
-        "crease": "#2563eb",
-        "banner_bg": "#ffffff",
-        "banner_bg_opacity": "0.95",
-        "banner_border": "#d0d7de",
-        "banner_divider": "#e2e8f0",
-        "banner_title": "#0f172a",
-        "banner_sub": "#2563eb",
+        "crease": "#38bdf8",
     },
     "dark": {
         "levels": ["#161b22", "#0e4429", "#006d32", "#26a641", "#39d353"],
@@ -58,13 +52,66 @@ THEMES = {
         "apple": "#f87171",
         "apple_leaf": "#4ade80",
         "crease": "#38bdf8",
-        "banner_bg": "#0d1117",
-        "banner_bg_opacity": "0.94",
-        "banner_border": "#30363d",
-        "banner_divider": "#21262d",
-        "banner_title": "#e6edf3",
-        "banner_sub": "#38bdf8",
     },
+}
+
+PIXEL_FONT = {
+    "G": [
+        ".####.",
+        "##....",
+        "##.###",
+        "##..##",
+        ".####.",
+    ],
+    "A": [
+        ".####.",
+        "##..##",
+        "######",
+        "##..##",
+        "##..##",
+    ],
+    "M": [
+        "##...##",
+        "###.###",
+        "#######",
+        "##.#.##",
+        "##...##",
+    ],
+    "E": [
+        "######",
+        "##....",
+        "#####.",
+        "##....",
+        "######",
+    ],
+    "O": [
+        ".####.",
+        "##..##",
+        "##..##",
+        "##..##",
+        ".####.",
+    ],
+    "V": [
+        "##..##",
+        "##..##",
+        "##..##",
+        ".####.",
+        "..##..",
+    ],
+    "R": [
+        "#####.",
+        "##..##",
+        "#####.",
+        "##.##.",
+        "##..##",
+    ],
+    " ": [
+        "...",
+        "...",
+        "...",
+        "...",
+        "...",
+    ],
 }
 
 PITCH = 14
@@ -73,7 +120,7 @@ PAD_X = 16
 PAD_Y = 16
 NUM_ROUNDS = 2
 MAX_LEN = 36
-MAX_EAT_STEPS = 165
+MAX_EAT_STEPS = 145
 
 
 def fetch_contributions(username: str, token: str):
@@ -142,11 +189,7 @@ def neighbors(pos, width, height, heading=(1, 0), prefer_vertical=False):
 
 
 def bfs_smooth_step_to_goal(start, goal, heading, blocked, width, height, prefer_vertical=False):
-    """
-    Shortest path to goal with minimum turns (0-1 BFS / turn-penalized priority),
-    so the snake travels in clean straight runs instead of jagged zigzags.
-    """
-    # Track best (distance, turns) per cell
+    """Shortest path with minimum turns so the snake travels in clean straight runs."""
     best = {start: (0, 0)}
     q = deque([(start, heading, None, 0, 0)])
     goal_best = None
@@ -197,7 +240,6 @@ def bfs_pick_next_target(start, heading, targets, blocked, width, height, rng, p
 
     if not found:
         return None
-    # Favor the closest target most of the time, occasionally choosing 2nd/3rd nearest for variety
     if len(found) == 1 or rng.random() < 0.65:
         return found[0]
     return rng.choice(found[1:])
@@ -346,7 +388,6 @@ def simulate_round(grid, rng, round_idx, max_len=MAX_LEN, max_eat_steps=MAX_EAT_
                         head, current_goal, heading, blocked, width, height, prefer_vertical
                     )
 
-        # Safety check: avoid stepping into a tight dead end while still eating
         if candidate is not None and len(snake) > 10:
             will_grow = candidate in targets and len(snake) < max_len
             future_body = set([candidate] + (snake if will_grow else snake[:-1]))
@@ -439,6 +480,35 @@ def polyline_str(coords, max_seg):
     return " ".join(f"{x:.1f},{y:.1f}" for x, y in pts)
 
 
+def build_pixel_text_rects(text, center_x, top_y, px=6.2, py=6.4, gap_cols=1.4):
+    """Render crisp 8-bit pixel text as merged SVG <rect> runs (works identically on all OSes)."""
+    glyphs = [PIXEL_FONT[ch] for ch in text]
+    total_cols = sum(len(g[0]) for g in glyphs) + gap_cols * (len(glyphs) - 1)
+    start_x = center_x - (total_cols * px) / 2.0
+
+    rects = []
+    cur_col = 0.0
+    for g in glyphs:
+        g_w = len(g[0])
+        for row_idx, row in enumerate(g):
+            col = 0
+            while col < g_w:
+                if row[col] == "#":
+                    run_start = col
+                    while col < g_w and row[col] == "#":
+                        col += 1
+                    run_len = col - run_start
+                    rx = start_x + (cur_col + run_start) * px
+                    ry = top_y + row_idx * py
+                    rw = run_len * px + 0.25
+                    rh = py + 0.25
+                    rects.append(f'<rect x="{rx:.1f}" y="{ry:.1f}" width="{rw:.1f}" height="{rh:.1f}" />')
+                else:
+                    col += 1
+        cur_col += g_w + gap_cols
+    return "".join(rects)
+
+
 def build_svg(grid, rounds, theme_name):
     theme = THEMES[theme_name]
     height = len(grid)
@@ -450,28 +520,32 @@ def build_svg(grid, rounds, theme_name):
 
     global_max_seg = max(len(f) for rd in rounds for f in rd["frames"])
 
-    # Extended, cinematic ending & fold/unfold timings
+    # Relaxed snake speed + slow dissolve-to-black Game Over + full-screen flip/fold transition
     unfold_x_dur = 0.30
     unfold_y_dur = 0.45
     unfold_dur = unfold_x_dur + unfold_y_dur
-    bonk_peak_off = 0.10
-    bonk_recoil_off = 0.24
-    gameover_hold = 2.65
+    bonk_peak_off = 0.12
+    bonk_recoil_off = 0.28
+    post_bonk_pause = 0.35
+    black_dissolve_dur = 1.55
+    gameover_hold = 2.15
     fold_y_dur = 0.55
     fold_x_dur = 0.45
-    hidden_pause = 0.36
+    hidden_pause = 0.38
 
     timeline = []
     cursor = 0.0
     for rd in rounds:
         n_frames = len(rd["frames"])
-        step_dur = max(0.072, min(0.105, 13.5 / max(1, n_frames - 1)))
+        step_dur = max(0.145, min(0.185, 22.0 / max(1, n_frames - 1)))
         t_start = cursor
         t_move_start = t_start + unfold_dur
         t_move_end = t_move_start + (n_frames - 1) * step_dur
         t_bonk_peak = t_move_end + bonk_peak_off
         t_bonk_recoil = t_move_end + bonk_recoil_off
-        t_fold_start = t_bonk_recoil + gameover_hold
+        t_black_start = t_bonk_recoil + post_bonk_pause
+        t_black_full = t_black_start + black_dissolve_dur
+        t_fold_start = t_black_full + gameover_hold
         t_fold_mid = t_fold_start + fold_y_dur
         t_fold_end = t_fold_mid + fold_x_dur
         t_end = t_fold_end + hidden_pause
@@ -486,6 +560,8 @@ def build_svg(grid, rounds, theme_name):
                 "t_move_end": t_move_end,
                 "t_bonk_peak": t_bonk_peak,
                 "t_bonk_recoil": t_bonk_recoil,
+                "t_black_start": t_black_start,
+                "t_black_full": t_black_full,
                 "t_fold_start": t_fold_start,
                 "t_fold_mid": t_fold_mid,
                 "t_fold_end": t_fold_end,
@@ -497,7 +573,7 @@ def build_svg(grid, rounds, theme_name):
 
     t_total = cursor
 
-    # 1. Full-screen fold/unfold transform & visibility (opacity=0 at t=0 and t=t_total -> zero flash)
+    # 1. Full-screen fold/flip transform & visibility (opacity=0 at t=0 and t=t_total -> zero flash)
     screen_scale_times = []
     screen_scale_vals = []
     screen_vis_times = []
@@ -512,18 +588,15 @@ def build_svg(grid, rounds, theme_name):
         tf_e = tl["t_fold_end"]
         te = tl["t_end"]
 
-        # Unfold open at start of round
         screen_scale_times.extend([ts, ts + 0.02, ts + unfold_x_dur, ts + unfold_dur])
         screen_scale_vals.extend(["0 0", "0 0.025", "1 0.025", "1 1"])
 
         screen_vis_times.extend([ts, ts + 0.02, tf_e, tf_e + 0.02])
         screen_vis_vals.extend(["0", "1", "1", "0"])
 
-        # Slow, deliberate full-screen fold shut at end of round
         screen_scale_times.extend([tf_s, tf_m, tf_e, te])
         screen_scale_vals.extend(["1 1", "1 0.025", "0 0.025", "0 0"])
 
-        # Glowing horizontal crease during fold/unfold
         crease_times.extend(
             [ts, ts + unfold_x_dur * 0.8, ts + unfold_dur * 0.75, tf_m - 0.12, tf_m, tf_e, te]
         )
@@ -606,7 +679,7 @@ def build_svg(grid, rounds, theme_name):
                 f"</g>"
             )
 
-    # 4. Solid continuous blue snake body, head translation, head rotation, and eyes across all rounds
+    # 4. Solid continuous blue snake body, head translation, head rotation, eyes, and overlays
     body_times = []
     body_values = []
     head_pos_vals = []
@@ -617,8 +690,12 @@ def build_svg(grid, rounds, theme_name):
     dead_times = [0.0]
     dead_vals = ["0"]
 
+    black_times = [0.0]
+    black_vals = ["0"]
+
     spark_elements = []
-    banner_elements = []
+    gameover_elements = []
+    pixel_go_rects = build_pixel_text_rects("GAME OVER", cx_mid, cy_mid - 28.0)
 
     for idx, tl in enumerate(timeline):
         rd = tl["rd"]
@@ -691,34 +768,39 @@ def build_svg(grid, rounds, theme_name):
             dead_times.append(tl["t_reset"])
             dead_vals.append("0")
 
+        # Slow full-screen dissolve to pure black before the fold/flip animation
+        black_times.extend([tl["t_black_start"], tl["t_black_full"], tl["t_fold_end"] + 0.02])
+        black_vals.extend(["0", "1", "1"])
+        if idx + 1 < len(timeline):
+            black_times.append(tl["t_reset"])
+            black_vals.append("0")
+
         # Per-round impact spark
         sp_kt = format_keytimes(
-            [0.0, tl["t_bonk_peak"] - 0.01, tl["t_bonk_peak"], tl["t_bonk_peak"] + 0.55, tl["t_bonk_peak"] + 0.95, t_total],
+            [0.0, tl["t_bonk_peak"] - 0.01, tl["t_bonk_peak"], tl["t_bonk_peak"] + 0.50, tl["t_black_start"] + 0.40, t_total],
             t_total,
         )
         spark_elements.append(
-            f'    <g transform="translate({impact_xy[0]:.1f} {impact_xy[1]:.1f})" opacity="0">'
+            f'        <g transform="translate({impact_xy[0]:.1f} {impact_xy[1]:.1f})" opacity="0">'
             f'<animate attributeName="opacity" values="0;0;1;1;0;0" keyTimes="{sp_kt}" dur="{t_total:.2f}s" repeatCount="indefinite" />'
             f'<path d="M 0 -11 L 2.2 -3.2 L 10 -6 L 4.2 0 L 10 6 L 2.2 3.2 L 0 11 L -2.2 3.2 L -10 6 L -4.2 0 L -10 -6 L -2.2 -3.2 Z" fill="{theme["spark"]}" />'
             f"</g>"
         )
 
-        # Per-round clean score-only Game Over card (stays visible while the whole screen folds shut)
-        card_w = 200.0
-        card_h = 54.0
+        # Retro 8-bit chromatic-aberration GAME OVER + score on the black screen
         score_label = f"SCORE  {rd['eaten_count']}"
-        t_go_in = tl["t_bonk_recoil"] + 0.16
-        t_go_full = tl["t_bonk_recoil"] + 0.50
-        b_times = [0.0, t_go_in, t_go_full, tl["t_fold_end"] + 0.02, tl["t_reset"], t_total]
-        b_vals = "0;0;1;1;0;0"
-        b_kt = format_keytimes(b_times, t_total)
-        banner_elements.append(
-            f'    <g opacity="0">'
-            f'<animate attributeName="opacity" values="{b_vals}" keyTimes="{b_kt}" dur="{t_total:.2f}s" repeatCount="indefinite" />'
-            f'<rect x="{cx_mid - card_w / 2:.1f}" y="{cy_mid - card_h / 2:.1f}" width="{card_w:.1f}" height="{card_h:.1f}" rx="12" fill="{theme["banner_bg"]}" fill-opacity="{theme["banner_bg_opacity"]}" stroke="{theme["banner_border"]}" stroke-width="1.25" />'
-            f'<text x="{cx_mid:.1f}" y="{cy_mid - 6:.1f}" text-anchor="middle" fill="{theme["banner_title"]}" class="go-title">GAME OVER</text>'
-            f'<line x1="{cx_mid - 54:.1f}" y1="{cy_mid + 2:.1f}" x2="{cx_mid + 54:.1f}" y2="{cy_mid + 2:.1f}" stroke="{theme["banner_divider"]}" stroke-width="1" />'
-            f'<text x="{cx_mid:.1f}" y="{cy_mid + 18:.1f}" text-anchor="middle" fill="{theme["banner_sub"]}" class="go-sub">{score_label}</text>'
+        t_go_in = tl["t_black_start"] + black_dissolve_dur * 0.55
+        t_go_full = tl["t_black_full"] + 0.25
+        go_times = [0.0, t_go_in, t_go_full, tl["t_fold_end"] + 0.02, tl["t_reset"], t_total]
+        go_vals = "0;0;1;1;0;0"
+        go_kt = format_keytimes(go_times, t_total)
+        gameover_elements.append(
+            f'        <g opacity="0">'
+            f'<animate attributeName="opacity" values="{go_vals}" keyTimes="{go_kt}" dur="{t_total:.2f}s" repeatCount="indefinite" />'
+            f'<g transform="translate(-2.4 -1.0)" fill="#00e5ff" opacity="0.88">{pixel_go_rects}</g>'
+            f'<g transform="translate(2.4 1.0)" fill="#ff2a6d" opacity="0.88">{pixel_go_rects}</g>'
+            f'<g fill="#ffffff">{pixel_go_rects}</g>'
+            f'<text x="{cx_mid:.1f}" y="{cy_mid + 30:.1f}" text-anchor="middle" fill="#cbd5e1" class="go-score">{score_label}</text>'
             f"</g>"
         )
 
@@ -731,19 +813,21 @@ def build_svg(grid, rounds, theme_name):
     alive_vals.append(alive_vals[-1])
     dead_times.append(t_total)
     dead_vals.append(dead_vals[-1])
+    black_times.append(t_total)
+    black_vals.append(black_vals[-1])
 
     body_kt = format_keytimes(body_times, t_total)
     rot_kt = format_keytimes(rot_times, t_total)
     alive_kt = format_keytimes(alive_times, t_total)
     dead_kt = format_keytimes(dead_times, t_total)
+    black_kt = format_keytimes(black_times, t_total)
 
     svg_parts = [
-        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {svg_w} {svg_h}" width="{svg_w}" height="{svg_h}" role="img" aria-label="Smooth blue growing GitHub contribution snake with folding screen transition">',
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {svg_w} {svg_h}" width="{svg_w}" height="{svg_h}" role="img" aria-label="Blue growing GitHub contribution snake with retro Game Over dissolve and fold transition">',
         "  <style>",
         "    .tongue { animation: tongue-flicker 0.8s ease-in-out infinite; transform-origin: 6px 0px; }",
         "    @keyframes tongue-flicker { 0%, 60%, 100% { transform: scaleX(0.2); opacity: 0.2; } 72%, 88% { transform: scaleX(1); opacity: 1; } }",
-        "    .go-title { font: 700 15px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; letter-spacing: 3px; }",
-        "    .go-sub { font: 600 12px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; letter-spacing: 1.5px; }",
+        "    .go-score { font: 700 13px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; letter-spacing: 3px; }",
         "  </style>",
         f'  <g transform="translate({cx_mid:.1f} {cy_mid:.1f})">',
         '    <g opacity="0">',
@@ -783,7 +867,10 @@ def build_svg(grid, rounds, theme_name):
         "          </g>",
         "        </g>",
         *spark_elements,
-        *banner_elements,
+        f'        <rect x="0" y="0" width="{svg_w}" height="{svg_h}" rx="8" fill="#000000" opacity="0">',
+        f'          <animate attributeName="opacity" values="{";".join(black_vals)}" keyTimes="{black_kt}" dur="{t_total:.2f}s" repeatCount="indefinite" />',
+        "        </rect>",
+        *gameover_elements,
         "      </g>",
         "    </g>",
         "  </g>",
@@ -819,7 +906,7 @@ def main():
         f"R{i+1}: {len(rd['frames'])} steps / {rd['eaten_count']} eaten"
         for i, rd in enumerate(rounds)
     )
-    print(f"Generated smooth folding snake SVGs for {username} ({summary}).")
+    print(f"Generated retro Game Over snake SVGs for {username} ({summary}).")
 
 
 if __name__ == "__main__":
