@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Generate light and dark animated GitHub Contribution Snake SVGs.
-- Solid, continuous blue snake body that moves at a relaxed pace and grows as it eats
+- Solid, continuous blue snake body that moves at a smooth, balanced pace and grows as it eats
 - Smooth, momentum-preserving pathfinding (straight runs, minimal turns) with varied routes per round
 - Falls back to spawning red apples if the user has 0 (or very few) contributions
 - Intentionally bonks into itself, slowly dissolves the full screen to pure black with a retro
@@ -520,12 +520,12 @@ def build_svg(grid, rounds, theme_name):
 
     global_max_seg = max(len(f) for rd in rounds for f in rd["frames"])
 
-    # Relaxed snake speed + slow dissolve-to-black Game Over + full-screen flip/fold transition
+    # Balanced snake speed + slow dissolve-to-black Game Over + full-screen flip/fold transition
     unfold_x_dur = 0.30
     unfold_y_dur = 0.45
     unfold_dur = unfold_x_dur + unfold_y_dur
-    bonk_peak_off = 0.12
-    bonk_recoil_off = 0.28
+    bonk_peak_off = 0.11
+    bonk_recoil_off = 0.25
     post_bonk_pause = 0.35
     black_dissolve_dur = 1.55
     gameover_hold = 2.15
@@ -537,7 +537,7 @@ def build_svg(grid, rounds, theme_name):
     cursor = 0.0
     for rd in rounds:
         n_frames = len(rd["frames"])
-        step_dur = max(0.145, min(0.185, 22.0 / max(1, n_frames - 1)))
+        step_dur = max(0.108, min(0.138, 16.5 / max(1, n_frames - 1)))
         t_start = cursor
         t_move_start = t_start + unfold_dur
         t_move_end = t_move_start + (n_frames - 1) * step_dur
