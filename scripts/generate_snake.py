@@ -3,6 +3,7 @@
 Generate light and dark animated GitHub Contribution Snake SVGs.
 - Solid, continuous blue snake body that moves at a smooth, balanced pace and grows as it eats
 - Smooth, momentum-preserving pathfinding (straight runs, minimal turns) with varied routes per round
+- Score reflects the actual GitHub contributions eaten (weighted by each square's contributionCount)
 - Falls back to spawning red apples if the user has 0 (or very few) contributions
 - Intentionally bonks into itself, slowly dissolves the full screen to pure black with a retro
   8-bit chromatic-aberration GAME OVER + score screen, then folds/flips shut before restarting
@@ -133,6 +134,7 @@ def fetch_contributions(username: str, token: str):
               contributionDays {
                 weekday
                 contributionLevel
+                contributionCount
               }
             }
           }
@@ -161,13 +163,15 @@ def fetch_contributions(username: str, token: str):
     width = len(weeks)
     height = 7
     grid = [[0 for _ in range(width)] for _ in range(height)]
+    counts = [[0 for _ in range(width)] for _ in range(height)]
 
     for x, week in enumerate(weeks):
         for day in week["contributionDays"]:
             y = int(day["weekday"])
             grid[y][x] = LEVEL_MAP.get(day["contributionLevel"], 0)
+            counts[y][x] = int(day.get("contributionCount", 0))
 
-    return grid
+    return grid, counts
 
 
 def ordered_dirs(heading, prefer_vertical=False):
@@ -258,13 +262,26 @@ def flood_fill_count(start, blocked, width, height, limit=80):
     return len(visited)
 
 
-def random_start_snake(width, height, rng, round_idx):
-    """Vary starting edge and row per round so each round plays a distinct pattern."""
-    row = rng.randint(1, height - 2)
+def random_start_snake(width, height, real_targets, rng, round_idx):
+    """Vary starting edge and row per round while avoiding spawning on top of active squares."""
+    rows = list(range(1, height - 1))
+    rng.shuffle(rows)
     start_right = round_idx % 2 == 1
-    if start_right and width >= 6:
-        return [(width - 3, row), (width - 2, row), (width - 1, row)]
-    return [(2, row), (1, row), (0, row)]
+
+    best_snake = None
+    best_overlap = 999
+    for row in rows:
+        if start_right and width >= 6:
+            cand = [(width - 3, row), (width - 2, row), (width - 1, row)]
+        else:
+            cand = [(2, row), (1, row), (0, row)]
+        overlap = sum(1 for c in cand if c in real_targets)
+        if overlap == 0:
+            return cand
+        if overlap < best_overlap:
+            best_overlap = overlap
+            best_snake = cand
+    return best_snake
 
 
 def spawn_random_apples(width, height, existing_targets, forbidden, rng, desired_total=12):
@@ -289,9 +306,16 @@ def spawn_random_apples(width, height, existing_targets, forbidden, rng, desired
     return apples
 
 
-def seek_self_bonk(snake, frames, width, height, rng):
+def cell_points(cell, counts):
+    """Return actual GitHub contribution count for a cell (or 1 for bonus apples)."""
+    x, y = cell
+    return counts[y][x] if counts[y][x] > 0 else 1
+
+
+def seek_self_bonk(snake, frames, targets, eaten_at, counts, width, height, rng, max_len=MAX_LEN):
     """Steer the snake cleanly into a tight loop so it bonks into its own body."""
     prefer_cw = rng.random() < 0.5
+    bonus_score = 0
     for _ in range(14):
         head = snake[0]
         neck = snake[1]
@@ -299,7 +323,7 @@ def seek_self_bonk(snake, frames, width, height, rng):
 
         for nb, _ in neighbors(head, width, height):
             if nb in body_targets:
-                return nb
+                return nb, bonus_score
 
         dx = head[0] - neck[0]
         dy = head[1] - neck[1]
@@ -324,22 +348,32 @@ def seek_self_bonk(snake, frames, width, height, rng):
         if chosen is None:
             for nb, _ in neighbors(head, width, height):
                 if nb != neck:
-                    return nb
-            return (head[0] + dx, head[1] + dy)
+                    return nb, bonus_score
+            return (head[0] + dx, head[1] + dy), bonus_score
 
-        snake = [chosen] + snake[:-1]
+        step_idx = len(frames)
+        will_eat = chosen in targets
+        if will_eat:
+            targets.remove(chosen)
+            eaten_at[chosen] = step_idx
+            bonus_score += cell_points(chosen, counts)
+
+        if will_eat and len(snake) < max_len:
+            snake = [chosen] + snake
+        else:
+            snake = [chosen] + snake[:-1]
         frames.append(list(snake))
 
     head, neck = snake[0], snake[1]
-    return (head[0] + (head[0] - neck[0]), head[1] + (head[1] - neck[1]))
+    return (head[0] + (head[0] - neck[0]), head[1] + (head[1] - neck[1])), bonus_score
 
 
-def simulate_round(grid, rng, round_idx, max_len=MAX_LEN, max_eat_steps=MAX_EAT_STEPS):
+def simulate_round(grid, counts, rng, round_idx, max_len=MAX_LEN, max_eat_steps=MAX_EAT_STEPS):
     height = len(grid)
     width = len(grid[0])
 
     real_targets = {(x, y) for y in range(height) for x in range(width) if grid[y][x] > 0}
-    snake = random_start_snake(width, height, rng, round_idx)
+    snake = random_start_snake(width, height, real_targets, rng, round_idx)
     forbidden = set(snake)
     prefer_vertical = (round_idx % 2 == 1)
 
@@ -351,13 +385,14 @@ def simulate_round(grid, rng, round_idx, max_len=MAX_LEN, max_eat_steps=MAX_EAT_
 
     targets = set(real_targets) | set(apples)
     eaten_at = {}
+    score = 0
     for cell in snake:
         if cell in targets:
             targets.remove(cell)
             eaten_at[cell] = 0
+            score += cell_points(cell, counts)
 
     frames = [list(snake)]
-    eaten_count = len(eaten_at)
     current_goal = None
 
     for step in range(1, max_eat_steps + 1):
@@ -402,13 +437,13 @@ def simulate_round(grid, rng, round_idx, max_len=MAX_LEN, max_eat_steps=MAX_EAT_
                 if nxt in blocked:
                     continue
                 future_body = set([nxt] + snake[:-1])
-                score = flood_fill_count(nxt, future_body - {nxt}, width, height, limit=80)
+                open_space = flood_fill_count(nxt, future_body - {nxt}, width, height, limit=80)
                 if nxt in targets:
-                    score += 4
+                    open_space += 4
                 if nxt_dir == heading:
-                    score += 2
-                if score > best_score:
-                    best_score = score
+                    open_space += 2
+                if open_space > best_score:
+                    best_score = open_space
                     best_move = nxt
             candidate = best_move
 
@@ -419,7 +454,7 @@ def simulate_round(grid, rng, round_idx, max_len=MAX_LEN, max_eat_steps=MAX_EAT_
         if will_eat:
             targets.remove(candidate)
             eaten_at[candidate] = step
-            eaten_count += 1
+            score += cell_points(candidate, counts)
             if candidate == current_goal:
                 current_goal = None
 
@@ -430,13 +465,18 @@ def simulate_round(grid, rng, round_idx, max_len=MAX_LEN, max_eat_steps=MAX_EAT_
 
         frames.append(list(snake))
 
-    bonk_target = seek_self_bonk(snake, frames, width, height, rng)
+    bonk_target, bonk_score = seek_self_bonk(
+        snake, frames, targets, eaten_at, counts, width, height, rng, max_len=max_len
+    )
+    score += bonk_score
+
     return {
         "frames": frames,
         "eaten_at": eaten_at,
         "apples": apples,
         "bonk_target": bonk_target,
-        "eaten_count": eaten_count,
+        "eaten_count": len(eaten_at),
+        "score": score,
     }
 
 
@@ -787,8 +827,8 @@ def build_svg(grid, rounds, theme_name):
             f"</g>"
         )
 
-        # Retro 8-bit chromatic-aberration GAME OVER + score on the black screen
-        score_label = f"SCORE  {rd['eaten_count']}"
+        # Retro 8-bit chromatic-aberration GAME OVER + actual eaten contribution score
+        score_label = f"SCORE  {rd['score']}"
         t_go_in = tl["t_black_start"] + black_dissolve_dur * 0.55
         t_go_full = tl["t_black_full"] + 0.25
         go_times = [0.0, t_go_in, t_go_full, tl["t_fold_end"] + 0.02, tl["t_reset"], t_total]
@@ -890,8 +930,8 @@ def main():
         sys.exit(1)
 
     rng = random.Random()
-    grid = fetch_contributions(username, token)
-    rounds = [simulate_round(grid, rng, i) for i in range(NUM_ROUNDS)]
+    grid, counts = fetch_contributions(username, token)
+    rounds = [simulate_round(grid, counts, rng, i) for i in range(NUM_ROUNDS)]
 
     os.makedirs("dist", exist_ok=True)
     light_svg = build_svg(grid, rounds, "light")
@@ -903,7 +943,7 @@ def main():
         f.write(dark_svg)
 
     summary = ", ".join(
-        f"R{i+1}: {len(rd['frames'])} steps / {rd['eaten_count']} eaten"
+        f"R{i+1}: {len(rd['frames'])} steps / {rd['eaten_count']} cells / score {rd['score']}"
         for i, rd in enumerate(rounds)
     )
     print(f"Generated retro Game Over snake SVGs for {username} ({summary}).")
