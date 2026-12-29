@@ -2,15 +2,17 @@
 """
 Generate light and dark animated GitHub Contribution Snake SVGs.
 - Solid, continuous blue snake body that grows as it eats contribution cells
-- Falls back to spawning red apples if the user has 0 (or very few) contributions
-- Intentionally bonks into itself at the end and plays a dissolving Game Over overlay before restarting
-- Uses SVG SMIL animations (frame-locked across Safari, Chrome, and Firefox with zero JS)
+- Multi-round randomized pathfinding so every round (and daily rebuild) plays differently
+- Falls back to spawning random red apples if the user has 0 (or very few) contributions
+- Intentionally bonks into itself, shows a clean score-only Game Over card, and folds the
+  entire screen shut before unfolding into the next round (zero post-death flash)
 - Zero external dependencies (Python 3 standard library only)
 """
 
 from collections import deque
 import json
 import os
+import random
 import sys
 import urllib.request
 
@@ -35,8 +37,9 @@ THEMES = {
         "spark": "#f59e0b",
         "apple": "#ef4444",
         "apple_leaf": "#22c55e",
+        "crease": "#2563eb",
         "banner_bg": "#ffffff",
-        "banner_bg_opacity": "0.94",
+        "banner_bg_opacity": "0.95",
         "banner_border": "#d0d7de",
         "banner_divider": "#e2e8f0",
         "banner_title": "#0f172a",
@@ -54,8 +57,9 @@ THEMES = {
         "spark": "#facc15",
         "apple": "#f87171",
         "apple_leaf": "#4ade80",
+        "crease": "#38bdf8",
         "banner_bg": "#0d1117",
-        "banner_bg_opacity": "0.92",
+        "banner_bg_opacity": "0.94",
         "banner_border": "#30363d",
         "banner_divider": "#21262d",
         "banner_title": "#e6edf3",
@@ -67,8 +71,9 @@ PITCH = 14
 CELL = 10
 PAD_X = 16
 PAD_Y = 16
+NUM_ROUNDS = 2
 MAX_LEN = 36
-MAX_EAT_STEPS = 250
+MAX_EAT_STEPS = 165
 
 
 def fetch_contributions(username: str, token: str):
@@ -118,28 +123,55 @@ def fetch_contributions(username: str, token: str):
     return grid
 
 
-def neighbors(pos, width, height):
+def neighbors(pos, width, height, rng=None):
     x, y = pos
-    for dx, dy in ((1, 0), (0, 1), (-1, 0), (0, -1)):
+    dirs = [(1, 0), (0, 1), (-1, 0), (0, -1)]
+    if rng is not None:
+        rng.shuffle(dirs)
+    for dx, dy in dirs:
         nx, ny = x + dx, y + dy
         if 0 <= nx < width and 0 <= ny < height:
             yield (nx, ny)
 
 
-def bfs_nearest_target(start, targets, blocked, width, height):
+def bfs_step_to_goal(start, goal, blocked, width, height, rng):
     q = deque([(start, None)])
     visited = {start}
     while q:
         curr, first_step = q.popleft()
-        for nxt in neighbors(curr, width, height):
+        for nxt in neighbors(curr, width, height, rng):
             if nxt in visited or nxt in blocked:
                 continue
             step = nxt if first_step is None else first_step
-            if nxt in targets:
+            if nxt == goal:
                 return step
             visited.add(nxt)
             q.append((nxt, step))
     return None
+
+
+def bfs_pick_random_target(start, targets, blocked, width, height, rng, sample_k=5):
+    """Find up to sample_k nearest reachable targets and pick one randomly for varied routes."""
+    q = deque([start])
+    visited = {start}
+    found = []
+    while q and len(found) < sample_k:
+        curr = q.popleft()
+        for nxt in neighbors(curr, width, height, rng):
+            if nxt in visited or nxt in blocked:
+                continue
+            visited.add(nxt)
+            if nxt in targets:
+                found.append(nxt)
+                if len(found) >= sample_k:
+                    break
+            q.append(nxt)
+    if not found:
+        return None
+    # Occasionally pick a totally random reachable-ish target for cross-board runs
+    if len(targets) > sample_k and rng.random() < 0.22:
+        return rng.choice(list(targets))
+    return rng.choice(found)
 
 
 def flood_fill_count(start, blocked, width, height, limit=80):
@@ -155,30 +187,50 @@ def flood_fill_count(start, blocked, width, height, limit=80):
     return len(visited)
 
 
-def spawn_bonus_apples(width, height, existing_targets, forbidden, desired_total=12):
-    """Spawn deterministic apples across the grid when contributions are 0 or very sparse."""
+def random_start_snake(width, height, rng, round_idx):
+    """Pick varied starting edges/rows so each round begins differently."""
+    row = rng.randint(1, height - 2)
+    # Alternate side preference across rounds, with randomness
+    start_right = (round_idx % 2 == 1) if rng.random() < 0.75 else (rng.random() < 0.5)
+    if start_right and width >= 6:
+        return [(width - 3, row), (width - 2, row), (width - 1, row)]
+    return [(2, row), (1, row), (0, row)]
+
+
+def spawn_random_apples(width, height, existing_targets, forbidden, rng, desired_total=12):
+    """Spawn randomized apples across the grid when contributions are 0 or sparse."""
     apples = set()
-    xs = [int(round(4 + i * (width - 8) / 11.0)) for i in range(12)]
-    ys = [1, 5, 2, 4, 1, 5, 3, 1, 5, 2, 4, 3]
-    for x, y in zip(xs, ys):
+    candidates = [
+        (x, y)
+        for x in range(2, width - 2)
+        for y in range(0, height)
+        if (x, y) not in existing_targets and (x, y) not in forbidden
+    ]
+    rng.shuffle(candidates)
+    for pt in candidates:
         if len(existing_targets) + len(apples) >= desired_total:
             break
-        pt = (max(0, min(width - 1, x)), max(0, min(height - 1, y)))
-        if pt not in existing_targets and pt not in forbidden:
+        # Keep apples somewhat spread out so the snake travels across the grid
+        if all(abs(pt[0] - ax) + abs(pt[1] - ay) >= 4 for ax, ay in apples):
             apples.add(pt)
+    for pt in candidates:
+        if len(existing_targets) + len(apples) >= desired_total:
+            break
+        apples.add(pt)
     return apples
 
 
-def seek_self_bonk(snake, frames, width, height):
+def seek_self_bonk(snake, frames, width, height, rng):
     """Steer the snake into its own body for an authentic self-bonk ending."""
+    prefer_cw = rng.random() < 0.5
     for _ in range(14):
         head = snake[0]
         neck = snake[1]
         body_targets = set(snake[2:-1])
 
-        for nb in neighbors(head, width, height):
-            if nb in body_targets:
-                return nb
+        adj_body = [nb for nb in neighbors(head, width, height, rng) if nb in body_targets]
+        if adj_body:
+            return adj_body[0]
 
         dx = head[0] - neck[0]
         dy = head[1] - neck[1]
@@ -187,14 +239,13 @@ def seek_self_bonk(snake, frames, width, height):
         straight = (dx, dy)
 
         blocked = set(snake[:-1])
-        chosen = None
-
-        turn_candidates = [cw, ccw]
+        turn_candidates = [cw, ccw] if prefer_cw else [ccw, cw]
         if head[1] >= height - 2:
             turn_candidates.sort(key=lambda d: d[1])
         elif head[1] <= 1:
             turn_candidates.sort(key=lambda d: -d[1])
 
+        chosen = None
         for tdx, tdy in turn_candidates + [straight]:
             nxt = (head[0] + tdx, head[1] + tdy)
             if 0 <= nxt[0] < width and 0 <= nxt[1] < height and nxt not in blocked:
@@ -202,7 +253,7 @@ def seek_self_bonk(snake, frames, width, height):
                 break
 
         if chosen is None:
-            for nb in neighbors(head, width, height):
+            for nb in neighbors(head, width, height, rng):
                 if nb != neck:
                     return nb
             return (head[0] + dx, head[1] + dy)
@@ -214,19 +265,19 @@ def seek_self_bonk(snake, frames, width, height):
     return (head[0] + (head[0] - neck[0]), head[1] + (head[1] - neck[1]))
 
 
-def simulate_snake(grid, max_len=MAX_LEN, max_eat_steps=MAX_EAT_STEPS):
+def simulate_round(grid, rng, round_idx, max_len=MAX_LEN, max_eat_steps=MAX_EAT_STEPS):
     height = len(grid)
     width = len(grid[0])
 
     real_targets = {(x, y) for y in range(height) for x in range(width) if grid[y][x] > 0}
-    snake = [(2, 3), (1, 3), (0, 3)]
+    snake = random_start_snake(width, height, rng, round_idx)
     forbidden = set(snake)
 
     apples = set()
     if len(real_targets) == 0:
-        apples = spawn_bonus_apples(width, height, real_targets, forbidden, desired_total=12)
+        apples = spawn_random_apples(width, height, real_targets, forbidden, rng, desired_total=12)
     elif len(real_targets) < 6:
-        apples = spawn_bonus_apples(width, height, real_targets, forbidden, desired_total=8)
+        apples = spawn_random_apples(width, height, real_targets, forbidden, rng, desired_total=8)
 
     targets = set(real_targets) | set(apples)
     eaten_at = {}
@@ -237,6 +288,7 @@ def simulate_snake(grid, max_len=MAX_LEN, max_eat_steps=MAX_EAT_STEPS):
 
     frames = [list(snake)]
     eaten_count = len(eaten_at)
+    current_goal = None
 
     for step in range(1, max_eat_steps + 1):
         if not targets:
@@ -244,8 +296,32 @@ def simulate_snake(grid, max_len=MAX_LEN, max_eat_steps=MAX_EAT_STEPS):
 
         head = snake[0]
         blocked = set(snake[:-1])
-        candidate = bfs_nearest_target(head, targets, blocked, width, height)
 
+        # Commit to a randomized target until eaten or unreachable
+        if current_goal is None or current_goal not in targets:
+            current_goal = bfs_pick_random_target(head, targets, blocked, width, height, rng)
+
+        candidate = None
+        if current_goal is not None:
+            candidate = bfs_step_to_goal(head, current_goal, blocked, width, height, rng)
+            if candidate is None:
+                current_goal = bfs_pick_random_target(head, targets, blocked, width, height, rng)
+                if current_goal is not None:
+                    candidate = bfs_step_to_goal(head, current_goal, blocked, width, height, rng)
+
+        # Occasional playful detour when there's plenty of room so movement feels organic
+        if candidate is not None and candidate not in targets and rng.random() < 0.12:
+            safe_alts = []
+            for nxt in neighbors(head, width, height, rng):
+                if nxt in blocked or nxt == candidate:
+                    continue
+                future_body = set([nxt] + snake[:-1])
+                if flood_fill_count(nxt, future_body - {nxt}, width, height, limit=40) >= max(18, len(snake)):
+                    safe_alts.append(nxt)
+            if safe_alts:
+                candidate = rng.choice(safe_alts)
+
+        # Safety check: avoid stepping into a tight dead end while still eating
         if candidate is not None and len(snake) > 10:
             will_grow = candidate in targets and len(snake) < max_len
             future_body = set([candidate] + (snake if will_grow else snake[:-1]))
@@ -256,7 +332,7 @@ def simulate_snake(grid, max_len=MAX_LEN, max_eat_steps=MAX_EAT_STEPS):
         if candidate is None:
             best_move = None
             best_score = -1
-            for nxt in neighbors(head, width, height):
+            for nxt in neighbors(head, width, height, rng):
                 if nxt in blocked:
                     continue
                 future_body = set([nxt] + snake[:-1])
@@ -276,6 +352,8 @@ def simulate_snake(grid, max_len=MAX_LEN, max_eat_steps=MAX_EAT_STEPS):
             targets.remove(candidate)
             eaten_at[candidate] = step
             eaten_count += 1
+            if candidate == current_goal:
+                current_goal = None
 
         if will_eat and len(snake) < max_len:
             snake = [candidate] + snake
@@ -284,8 +362,14 @@ def simulate_snake(grid, max_len=MAX_LEN, max_eat_steps=MAX_EAT_STEPS):
 
         frames.append(list(snake))
 
-    bonk_target = seek_self_bonk(snake, frames, width, height)
-    return frames, eaten_at, apples, bonk_target, eaten_count
+    bonk_target = seek_self_bonk(snake, frames, width, height, rng)
+    return {
+        "frames": frames,
+        "eaten_at": eaten_at,
+        "apples": apples,
+        "bonk_target": bonk_target,
+        "eaten_count": eaten_count,
+    }
 
 
 def cell_center(x, y):
@@ -328,24 +412,103 @@ def polyline_str(coords, max_seg):
     return " ".join(f"{x:.1f},{y:.1f}" for x, y in pts)
 
 
-def build_svg(grid, frames, eaten_at, apples, bonk_target, eaten_count, theme_name):
+def build_svg(grid, rounds, theme_name):
     theme = THEMES[theme_name]
     height = len(grid)
     width = len(grid[0])
     svg_w = PAD_X * 2 + width * PITCH
     svg_h = PAD_Y * 2 + height * PITCH
+    cx_mid = svg_w / 2.0
+    cy_mid = svg_h / 2.0
 
-    move_frames = len(frames)
-    step_dur = max(0.065, min(0.11, 18.0 / max(1, move_frames - 1)))
-    t_move = (move_frames - 1) * step_dur
-    t_bonk_peak = t_move + 0.09
-    t_bonk_recoil = t_move + 0.20
-    t_gameover = 3.40
-    t_total = t_move + t_gameover
+    global_max_seg = max(len(f) for rd in rounds for f in rd["frames"])
 
-    max_seg = max(len(f) for f in frames)
+    # Compute timeline offsets for each round
+    # Each round: unfold (0.38s) -> move -> bonk (0.20s) -> game over hold (1.65s) -> fold-up (0.44s) -> hidden pause (0.22s)
+    unfold_dur = 0.38
+    bonk_peak_off = 0.09
+    bonk_recoil_off = 0.20
+    gameover_hold = 1.65
+    fold_y_dur = 0.24
+    fold_x_dur = 0.20
+    hidden_pause = 0.22
 
-    # 1. Grid cells (fade to empty color when eaten)
+    timeline = []
+    cursor = 0.0
+    for rd in rounds:
+        n_frames = len(rd["frames"])
+        step_dur = max(0.068, min(0.105, 13.5 / max(1, n_frames - 1)))
+        t_start = cursor
+        t_move_start = t_start + unfold_dur
+        t_move_end = t_move_start + (n_frames - 1) * step_dur
+        t_bonk_peak = t_move_end + bonk_peak_off
+        t_bonk_recoil = t_move_end + bonk_recoil_off
+        t_fold_start = t_bonk_recoil + gameover_hold
+        t_fold_mid = t_fold_start + fold_y_dur
+        t_fold_end = t_fold_mid + fold_x_dur
+        t_end = t_fold_end + hidden_pause
+        t_reset = t_fold_end + hidden_pause * 0.5
+
+        timeline.append(
+            {
+                "rd": rd,
+                "step_dur": step_dur,
+                "t_start": t_start,
+                "t_move_start": t_move_start,
+                "t_move_end": t_move_end,
+                "t_bonk_peak": t_bonk_peak,
+                "t_bonk_recoil": t_bonk_recoil,
+                "t_fold_start": t_fold_start,
+                "t_fold_mid": t_fold_mid,
+                "t_fold_end": t_fold_end,
+                "t_reset": t_reset,
+                "t_end": t_end,
+            }
+        )
+        cursor = t_end
+
+    t_total = cursor
+
+    # 1. Full-screen fold/unfold transform & visibility (guaranteed opacity=0 at t=0 and t=t_total -> zero flash)
+    screen_scale_times = []
+    screen_scale_vals = []
+    screen_vis_times = []
+    screen_vis_vals = []
+    crease_times = []
+    crease_vals = []
+
+    for idx, tl in enumerate(timeline):
+        ts = tl["t_start"]
+        tf_s = tl["t_fold_start"]
+        tf_m = tl["t_fold_mid"]
+        tf_e = tl["t_fold_end"]
+        te = tl["t_end"]
+
+        # Unfold open at start of round
+        screen_scale_times.extend([ts, ts + 0.02, ts + 0.16, ts + unfold_dur])
+        screen_scale_vals.extend(["0 0", "0 0.03", "1 0.03", "1 1"])
+
+        screen_vis_times.extend([ts, ts + 0.02, tf_e, tf_e + 0.02])
+        screen_vis_vals.extend(["0", "1", "1", "0"])
+
+        # Fold shut at end of round
+        screen_scale_times.extend([tf_s, tf_m, tf_e, te])
+        screen_scale_vals.extend(["1 1", "1 0.03", "0 0.03", "0 0"])
+
+        # Brief blue crease glow as the screen folds/unfolds horizontally
+        crease_times.extend([ts, ts + 0.14, ts + 0.24, tf_m - 0.04, tf_m, tf_e, te])
+        crease_vals.extend(["0", "0.9", "0", "0", "0.95", "0", "0"])
+
+    # Ensure terminal state at t_total is completely hidden & folded
+    if screen_vis_times[-1] < t_total:
+        screen_vis_times.append(t_total)
+        screen_vis_vals.append("0")
+
+    screen_scale_kt = format_keytimes(screen_scale_times, t_total)
+    screen_vis_kt = format_keytimes(screen_vis_times, t_total)
+    crease_kt = format_keytimes(crease_times, t_total)
+
+    # 2. Grid cells (reset cleanly while folded shut between rounds)
     cell_elements = []
     empty_color = theme["levels"][0]
     for y in range(height):
@@ -354,13 +517,26 @@ def build_svg(grid, frames, eaten_at, apples, bonk_target, eaten_count, theme_na
             rx = PAD_X + x * PITCH
             ry = PAD_Y + y * PITCH
             base_color = theme["levels"][lvl]
-            if (x, y) in eaten_at and lvl > 0:
-                t_eat = eaten_at[(x, y)] * step_dur
-                kt = format_keytimes([0.0, max(0.001, t_eat), t_total - 0.05, t_total], t_total)
+
+            events = [(0.0, base_color)]
+            eaten_any = False
+            for idx, tl in enumerate(timeline):
+                eaten_at = tl["rd"]["eaten_at"]
+                if (x, y) in eaten_at and lvl > 0:
+                    eaten_any = True
+                    t_eat = tl["t_move_start"] + eaten_at[(x, y)] * tl["step_dur"]
+                    events.append((t_eat, empty_color))
+                    if idx + 1 < len(timeline):
+                        events.append((tl["t_reset"], base_color))
+
+            if eaten_any:
+                events.append((t_total, events[-1][1]))
+                c_times = [e[0] for e in events]
+                c_vals = ";".join(e[1] for e in events)
+                c_kt = format_keytimes(c_times, t_total)
                 cell_elements.append(
                     f'  <rect x="{rx}" y="{ry}" width="{CELL}" height="{CELL}" rx="2.5" fill="{base_color}">'
-                    f'<animate attributeName="fill" values="{base_color};{empty_color};{empty_color};{base_color}" '
-                    f'keyTimes="{kt}" calcMode="discrete" dur="{t_total:.2f}s" repeatCount="indefinite" />'
+                    f'<animate attributeName="fill" values="{c_vals}" keyTimes="{c_kt}" calcMode="discrete" dur="{t_total:.2f}s" repeatCount="indefinite" />'
                     f"</rect>"
                 )
             else:
@@ -368,170 +544,229 @@ def build_svg(grid, frames, eaten_at, apples, bonk_target, eaten_count, theme_na
                     f'  <rect x="{rx}" y="{ry}" width="{CELL}" height="{CELL}" rx="2.5" fill="{base_color}" />'
                 )
 
-    # 2. Bonus apples (shown when contributions are 0 or sparse)
+    # 3. Bonus apples (per round, visible only during that round until eaten)
     apple_elements = []
-    for (ax, ay) in sorted(apples):
-        cx, cy = cell_center(ax, ay)
-        if (ax, ay) in eaten_at:
-            t_eat = eaten_at[(ax, ay)] * step_dur
-            kt = format_keytimes([0.0, max(0.001, t_eat), t_total - 0.05, t_total], t_total)
-            anim = (
-                f'<animate attributeName="opacity" values="1;0;0;1" '
-                f'keyTimes="{kt}" calcMode="discrete" dur="{t_total:.2f}s" repeatCount="indefinite" />'
+    for idx, tl in enumerate(timeline):
+        apples = tl["rd"]["apples"]
+        eaten_at = tl["rd"]["eaten_at"]
+        t_on = 0.0 if idx == 0 else timeline[idx - 1]["t_reset"]
+        t_off = tl["t_reset"] if idx + 1 < len(timeline) else t_total
+
+        for (ax, ay) in sorted(apples):
+            cx, cy = cell_center(ax, ay)
+            a_times = [0.0]
+            a_vals = ["1" if idx == 0 else "0"]
+            if idx > 0:
+                a_times.append(t_on)
+                a_vals.append("1")
+            if (ax, ay) in eaten_at:
+                t_eat = tl["t_move_start"] + eaten_at[(ax, ay)] * tl["step_dur"]
+                a_times.append(t_eat)
+                a_vals.append("0")
+            elif idx + 1 < len(timeline):
+                a_times.append(t_off)
+                a_vals.append("0")
+            a_times.append(t_total)
+            a_vals.append(a_vals[-1])
+            a_kt = format_keytimes(a_times, t_total)
+            apple_elements.append(
+                f'  <g opacity="{a_vals[0]}">'
+                f'<animate attributeName="opacity" values="{";".join(a_vals)}" keyTimes="{a_kt}" calcMode="discrete" dur="{t_total:.2f}s" repeatCount="indefinite" />'
+                f'<circle cx="{cx:.1f}" cy="{cy + 0.6:.1f}" r="4.2" fill="{theme["apple"]}" />'
+                f'<ellipse cx="{cx + 1.2:.1f}" cy="{cy - 4.0:.1f}" rx="2.0" ry="1.1" transform="rotate(-25 {cx + 1.2:.1f} {cy - 4.0:.1f})" fill="{theme["apple_leaf"]}" />'
+                f"</g>"
             )
-        else:
-            anim = ""
-        apple_elements.append(
-            f'  <g>{anim}'
-            f'<circle cx="{cx:.1f}" cy="{cy + 0.6:.1f}" r="4.2" fill="{theme["apple"]}" />'
-            f'<ellipse cx="{cx + 1.2:.1f}" cy="{cy - 4.0:.1f}" rx="2.0" ry="1.1" transform="rotate(-25 {cx + 1.2:.1f} {cy - 4.0:.1f})" fill="{theme["apple_leaf"]}" />'
+
+    # 4. Solid continuous blue snake body, head translation, head rotation, and eyes across all rounds
+    body_times = []
+    body_values = []
+    head_pos_vals = []
+    rot_times = []
+    rot_vals = []
+    alive_times = [0.0]
+    alive_vals = ["1"]
+    dead_times = [0.0]
+    dead_vals = ["0"]
+
+    spark_elements = []
+    banner_elements = []
+
+    for idx, tl in enumerate(timeline):
+        rd = tl["rd"]
+        frames = rd["frames"]
+        bonk_target = rd["bonk_target"]
+        n_frames = len(frames)
+        step_dur = tl["step_dur"]
+
+        first_coords = [cell_center(x, y) for (x, y) in frames[0]]
+        first_poly = polyline_str(first_coords, global_max_seg)
+        first_head = f"{first_coords[0][0]:.1f} {first_coords[0][1]:.1f}"
+
+        # Hold initial pose while unfolding
+        t_pose_start = 0.0 if idx == 0 else timeline[idx - 1]["t_reset"]
+        body_times.append(t_pose_start)
+        body_values.append(first_poly)
+        head_pos_vals.append(first_head)
+
+        # Movement frames
+        for i, f in enumerate(frames):
+            t_f = tl["t_move_start"] + i * step_dur
+            coords = [cell_center(x, y) for (x, y) in f]
+            body_times.append(t_f)
+            body_values.append(polyline_str(coords, global_max_seg))
+            head_pos_vals.append(f"{coords[0][0]:.1f} {coords[0][1]:.1f}")
+
+        # Bonk lunge & recoil
+        last_coords = [cell_center(x, y) for (x, y) in frames[-1]]
+        last_head_xy = last_coords[0]
+        bonk_xy = cell_center(*bonk_target)
+        lunge_xy = (
+            last_head_xy[0] + (bonk_xy[0] - last_head_xy[0]) * 0.42,
+            last_head_xy[1] + (bonk_xy[1] - last_head_xy[1]) * 0.42,
+        )
+        impact_xy = (
+            (last_head_xy[0] + bonk_xy[0]) / 2.0,
+            (last_head_xy[1] + bonk_xy[1]) / 2.0,
+        )
+        lunge_poly = polyline_str([lunge_xy] + last_coords[1:], global_max_seg)
+        last_poly = polyline_str(last_coords, global_max_seg)
+
+        body_times.extend([tl["t_bonk_peak"], tl["t_bonk_recoil"], tl["t_fold_end"]])
+        body_values.extend([lunge_poly, last_poly, last_poly])
+        head_pos_vals.extend(
+            [
+                f"{lunge_xy[0]:.1f} {lunge_xy[1]:.1f}",
+                f"{last_head_xy[0]:.1f} {last_head_xy[1]:.1f}",
+                f"{last_head_xy[0]:.1f} {last_head_xy[1]:.1f}",
+            ]
+        )
+
+        # Head rotation for this round
+        round_angles = []
+        for t_i, f in enumerate(frames):
+            if t_i + 1 < n_frames:
+                round_angles.append(direction_angle(f[0], frames[t_i + 1][0]))
+            else:
+                round_angles.append(direction_angle(f[0], bonk_target))
+
+        rot_times.append(t_pose_start)
+        rot_vals.append(str(round_angles[0]))
+        for t_i in range(1, n_frames):
+            if round_angles[t_i] != round_angles[t_i - 1]:
+                rot_times.append(tl["t_move_start"] + t_i * step_dur)
+                rot_vals.append(str(round_angles[t_i]))
+
+        # Alive -> X-eyes at bonk peak, reset while folded shut
+        alive_times.append(tl["t_bonk_peak"])
+        alive_vals.append("0")
+        dead_times.append(tl["t_bonk_peak"])
+        dead_vals.append("1")
+        if idx + 1 < len(timeline):
+            alive_times.append(tl["t_reset"])
+            alive_vals.append("1")
+            dead_times.append(tl["t_reset"])
+            dead_vals.append("0")
+
+        # Per-round impact spark
+        sp_kt = format_keytimes(
+            [0.0, tl["t_bonk_peak"] - 0.01, tl["t_bonk_peak"], tl["t_bonk_peak"] + 0.35, tl["t_bonk_peak"] + 0.65, t_total],
+            t_total,
+        )
+        spark_elements.append(
+            f'    <g transform="translate({impact_xy[0]:.1f} {impact_xy[1]:.1f})" opacity="0">'
+            f'<animate attributeName="opacity" values="0;0;1;1;0;0" keyTimes="{sp_kt}" dur="{t_total:.2f}s" repeatCount="indefinite" />'
+            f'<path d="M 0 -11 L 2.2 -3.2 L 10 -6 L 4.2 0 L 10 6 L 2.2 3.2 L 0 11 L -2.2 3.2 L -10 6 L -4.2 0 L -10 -6 L -2.2 -3.2 Z" fill="{theme["spark"]}" />'
             f"</g>"
         )
 
-    # 3. Solid continuous snake body (<polyline> animated via SMIL points)
-    last_frame = frames[-1]
-    last_head_xy = cell_center(*last_frame[0])
-    bonk_xy = cell_center(*bonk_target)
-    lunge_xy = (
-        last_head_xy[0] + (bonk_xy[0] - last_head_xy[0]) * 0.42,
-        last_head_xy[1] + (bonk_xy[1] - last_head_xy[1]) * 0.42,
-    )
-    impact_xy = (
-        (last_head_xy[0] + bonk_xy[0]) / 2.0,
-        (last_head_xy[1] + bonk_xy[1]) / 2.0,
-    )
+        # Per-round clean score-only Game Over card (stays visible as the whole screen folds shut!)
+        card_w = 200.0
+        card_h = 54.0
+        score_label = f"SCORE  {rd['eaten_count']}"
+        t_go_in = tl["t_bonk_recoil"] + 0.12
+        t_go_full = tl["t_bonk_recoil"] + 0.30
+        b_times = [0.0, t_go_in, t_go_full, tl["t_fold_end"] + 0.02, tl["t_reset"], t_total]
+        b_vals = "0;0;1;1;0;0"
+        b_kt = format_keytimes(b_times, t_total)
+        banner_elements.append(
+            f'    <g opacity="0">'
+            f'<animate attributeName="opacity" values="{b_vals}" keyTimes="{b_kt}" dur="{t_total:.2f}s" repeatCount="indefinite" />'
+            f'<rect x="{cx_mid - card_w / 2:.1f}" y="{cy_mid - card_h / 2:.1f}" width="{card_w:.1f}" height="{card_h:.1f}" rx="12" fill="{theme["banner_bg"]}" fill-opacity="{theme["banner_bg_opacity"]}" stroke="{theme["banner_border"]}" stroke-width="1.25" />'
+            f'<text x="{cx_mid:.1f}" y="{cy_mid - 6:.1f}" text-anchor="middle" fill="{theme["banner_title"]}" class="go-title">GAME OVER</text>'
+            f'<line x1="{cx_mid - 54:.1f}" y1="{cy_mid + 2:.1f}" x2="{cx_mid + 54:.1f}" y2="{cy_mid + 2:.1f}" stroke="{theme["banner_divider"]}" stroke-width="1" />'
+            f'<text x="{cx_mid:.1f}" y="{cy_mid + 18:.1f}" text-anchor="middle" fill="{theme["banner_sub"]}" class="go-sub">{score_label}</text>'
+            f"</g>"
+        )
 
-    body_times = [i * step_dur for i in range(move_frames)] + [t_bonk_peak, t_bonk_recoil, t_total]
-    body_values = []
-    for f in frames:
-        coords = [cell_center(x, y) for (x, y) in f]
-        body_values.append(polyline_str(coords, max_seg))
-
-    last_coords = [cell_center(x, y) for (x, y) in last_frame]
-    lunge_coords = [lunge_xy] + last_coords[1:]
-    body_values.append(polyline_str(lunge_coords, max_seg))
-    body_values.append(polyline_str(last_coords, max_seg))
-    body_values.append(polyline_str(last_coords, max_seg))
-
-    body_kt = format_keytimes(body_times, t_total)
-    body_vals_str = ";".join(body_values)
-
-    # 4. Head translation + discrete rotation
-    head_pos_vals = [f"{cell_center(*f[0])[0]:.1f} {cell_center(*f[0])[1]:.1f}" for f in frames]
-    head_pos_vals.append(f"{lunge_xy[0]:.1f} {lunge_xy[1]:.1f}")
-    head_pos_vals.append(f"{last_head_xy[0]:.1f} {last_head_xy[1]:.1f}")
-    head_pos_vals.append(f"{last_head_xy[0]:.1f} {last_head_xy[1]:.1f}")
-
-    head_angles = []
-    for t, f in enumerate(frames):
-        if t + 1 < move_frames:
-            head_angles.append(direction_angle(f[0], frames[t + 1][0]))
-        else:
-            head_angles.append(direction_angle(f[0], bonk_target))
-
-    rot_times = [0.0]
-    rot_vals = [str(head_angles[0])]
-    for t in range(1, move_frames):
-        if head_angles[t] != head_angles[t - 1]:
-            rot_times.append(t * step_dur)
-            rot_vals.append(str(head_angles[t]))
+    # Finalize end timestamps at t_total
+    body_times.append(t_total)
+    body_values.append(body_values[-1])
+    head_pos_vals.append(head_pos_vals[-1])
     rot_times.append(t_total)
     rot_vals.append(rot_vals[-1])
+    alive_times.append(t_total)
+    alive_vals.append(alive_vals[-1])
+    dead_times.append(t_total)
+    dead_vals.append(dead_vals[-1])
+
+    body_kt = format_keytimes(body_times, t_total)
     rot_kt = format_keytimes(rot_times, t_total)
-
-    # 5. Post-bonk snake dissolve
-    snake_fade_times = [
-        0.0,
-        t_bonk_recoil + 0.08,
-        t_bonk_recoil + 0.22,
-        t_bonk_recoil + 0.36,
-        t_bonk_recoil + 0.95,
-        t_total - 0.05,
-        t_total,
-    ]
-    snake_fade_vals = "1;1;0.35;0.85;0;0;1"
-    snake_fade_kt = format_keytimes(snake_fade_times, t_total)
-
-    # Alive eyes vs X-eyes switch at bonk impact
-    eye_kt = format_keytimes([0.0, t_bonk_peak, t_total - 0.05, t_total], t_total)
-
-    # Impact star burst at collision point
-    spark_kt = format_keytimes(
-        [0.0, t_bonk_peak - 0.01, t_bonk_peak, t_bonk_peak + 0.40, t_bonk_peak + 0.70, t_total],
-        t_total,
-    )
-
-    # Dissolving Game Over card (blur + opacity dissolve in, hold, dissolve out)
-    banner_kt = format_keytimes(
-        [0.0, t_bonk_recoil + 0.25, t_bonk_recoil + 0.75, t_total - 0.90, t_total - 0.15, t_total],
-        t_total,
-    )
-
-    cx_mid = svg_w / 2.0
-    cy_mid = svg_h / 2.0
-    card_w = 204.0
-    card_h = 54.0
-    score_label = f"SCORE  {eaten_count}"
+    alive_kt = format_keytimes(alive_times, t_total)
+    dead_kt = format_keytimes(dead_times, t_total)
 
     svg_parts = [
-        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {svg_w} {svg_h}" width="{svg_w}" height="{svg_h}" role="img" aria-label="Blue growing GitHub contribution snake with dissolving game over animation">',
-        "  <defs>",
-        '    <filter id="go-dissolve" x="-25%" y="-35%" width="150%" height="170%">',
-        '      <feGaussianBlur in="SourceGraphic" stdDeviation="0">',
-        f'        <animate attributeName="stdDeviation" values="6;6;0;0;7;7" keyTimes="{banner_kt}" dur="{t_total:.2f}s" repeatCount="indefinite" />',
-        "      </feGaussianBlur>",
-        "    </filter>",
-        "  </defs>",
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {svg_w} {svg_h}" width="{svg_w}" height="{svg_h}" role="img" aria-label="Randomized blue growing GitHub contribution snake with folding screen transition">',
         "  <style>",
         "    .tongue { animation: tongue-flicker 0.8s ease-in-out infinite; transform-origin: 6px 0px; }",
         "    @keyframes tongue-flicker { 0%, 60%, 100% { transform: scaleX(0.2); opacity: 0.2; } 72%, 88% { transform: scaleX(1); opacity: 1; } }",
         "    .go-title { font: 700 15px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; letter-spacing: 3px; }",
         "    .go-sub { font: 600 12px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; letter-spacing: 1.5px; }",
         "  </style>",
-        "  <g>",
+        f'  <g transform="translate({cx_mid:.1f} {cy_mid:.1f})">',
+        '    <g opacity="0">',
+        f'      <animate attributeName="opacity" values="{";".join(screen_vis_vals)}" keyTimes="{screen_vis_kt}" calcMode="discrete" dur="{t_total:.2f}s" repeatCount="indefinite" />',
+        f'      <animateTransform attributeName="transform" type="scale" values="{";".join(screen_scale_vals)}" keyTimes="{screen_scale_kt}" dur="{t_total:.2f}s" repeatCount="indefinite" />',
+        f'      <g transform="translate({-cx_mid:.1f} {-cy_mid:.1f})">',
+        "        <g>",
         *cell_elements,
         *apple_elements,
-        "  </g>",
-        "  <g>",
-        f'    <animate attributeName="opacity" values="{snake_fade_vals}" keyTimes="{snake_fade_kt}" dur="{t_total:.2f}s" repeatCount="indefinite" />',
-        f'    <polyline fill="none" stroke="{theme["body"]}" stroke-width="10.4" stroke-linecap="round" stroke-linejoin="round" points="{body_values[0]}">',
-        f'      <animate attributeName="points" values="{body_vals_str}" keyTimes="{body_kt}" dur="{t_total:.2f}s" repeatCount="indefinite" />',
-        "    </polyline>",
-        "    <g>",
-        f'      <animateTransform attributeName="transform" type="translate" values="{";".join(head_pos_vals)}" keyTimes="{body_kt}" dur="{t_total:.2f}s" repeatCount="indefinite" />',
-        "      <g>",
-        f'        <animateTransform attributeName="transform" type="rotate" values="{";".join(rot_vals)}" keyTimes="{rot_kt}" calcMode="discrete" dur="{t_total:.2f}s" repeatCount="indefinite" />',
+        "        </g>",
         "        <g>",
-        f'          <animate attributeName="opacity" values="1;0;0;1" keyTimes="{eye_kt}" calcMode="discrete" dur="{t_total:.2f}s" repeatCount="indefinite" />',
-        f'          <path class="tongue" d="M 6 0 L 12 0 L 15 -2.2 M 12 0 L 15 2.2" stroke="{theme["tongue"]}" stroke-width="1.35" fill="none" stroke-linecap="round" stroke-linejoin="round" />',
+        f'          <polyline fill="none" stroke="{theme["body"]}" stroke-width="10.4" stroke-linecap="round" stroke-linejoin="round" points="{body_values[0]}">',
+        f'            <animate attributeName="points" values="{";".join(body_values)}" keyTimes="{body_kt}" dur="{t_total:.2f}s" repeatCount="indefinite" />',
+        "          </polyline>",
+        "          <g>",
+        f'            <animateTransform attributeName="transform" type="translate" values="{";".join(head_pos_vals)}" keyTimes="{body_kt}" dur="{t_total:.2f}s" repeatCount="indefinite" />',
+        "            <g>",
+        f'              <animateTransform attributeName="transform" type="rotate" values="{";".join(rot_vals)}" keyTimes="{rot_kt}" calcMode="discrete" dur="{t_total:.2f}s" repeatCount="indefinite" />',
+        "              <g>",
+        f'                <animate attributeName="opacity" values="{";".join(alive_vals)}" keyTimes="{alive_kt}" calcMode="discrete" dur="{t_total:.2f}s" repeatCount="indefinite" />',
+        f'                <path class="tongue" d="M 6 0 L 12 0 L 15 -2.2 M 12 0 L 15 2.2" stroke="{theme["tongue"]}" stroke-width="1.35" fill="none" stroke-linecap="round" stroke-linejoin="round" />',
+        "              </g>",
+        f'              <rect x="-6.0" y="-5.6" width="13.2" height="11.2" rx="4.6" fill="{theme["head"]}" />',
+        f'              <rect x="-3.2" y="-2.2" width="5.2" height="4.4" rx="2.0" fill="{theme["head_highlight"]}" opacity="0.35" />',
+        "              <g>",
+        f'                <animate attributeName="opacity" values="{";".join(alive_vals)}" keyTimes="{alive_kt}" calcMode="discrete" dur="{t_total:.2f}s" repeatCount="indefinite" />',
+        f'                <circle cx="3.2" cy="-2.8" r="1.9" fill="{theme["eye_white"]}" />',
+        f'                <circle cx="3.9" cy="-2.8" r="0.95" fill="{theme["eye_pupil"]}" />',
+        f'                <circle cx="3.2" cy="2.8" r="1.9" fill="{theme["eye_white"]}" />',
+        f'                <circle cx="3.9" cy="2.8" r="0.95" fill="{theme["eye_pupil"]}" />',
+        "              </g>",
+        '              <g opacity="0">',
+        f'                <animate attributeName="opacity" values="{";".join(dead_vals)}" keyTimes="{dead_kt}" calcMode="discrete" dur="{t_total:.2f}s" repeatCount="indefinite" />',
+        f'                <path d="M 1.8 -4.0 L 4.4 -1.4 M 4.4 -4.0 L 1.8 -1.4 M 1.8 1.4 L 4.4 4.0 M 4.4 1.4 L 1.8 4.0" stroke="{theme["x_eye"]}" stroke-width="1.4" stroke-linecap="round" />',
+        "              </g>",
+        "            </g>",
+        "          </g>",
         "        </g>",
-        f'        <rect x="-6.0" y="-5.6" width="13.2" height="11.2" rx="4.6" fill="{theme["head"]}" />',
-        f'        <rect x="-3.2" y="-2.2" width="5.2" height="4.4" rx="2.0" fill="{theme["head_highlight"]}" opacity="0.35" />',
-        "        <g>",
-        f'          <animate attributeName="opacity" values="1;0;0;1" keyTimes="{eye_kt}" calcMode="discrete" dur="{t_total:.2f}s" repeatCount="indefinite" />',
-        f'          <circle cx="3.2" cy="-2.8" r="1.9" fill="{theme["eye_white"]}" />',
-        f'          <circle cx="3.9" cy="-2.8" r="0.95" fill="{theme["eye_pupil"]}" />',
-        f'          <circle cx="3.2" cy="2.8" r="1.9" fill="{theme["eye_white"]}" />',
-        f'          <circle cx="3.9" cy="2.8" r="0.95" fill="{theme["eye_pupil"]}" />',
-        "        </g>",
-        '        <g opacity="0">',
-        f'          <animate attributeName="opacity" values="0;1;1;0" keyTimes="{eye_kt}" calcMode="discrete" dur="{t_total:.2f}s" repeatCount="indefinite" />',
-        f'          <path d="M 1.8 -4.0 L 4.4 -1.4 M 4.4 -4.0 L 1.8 -1.4 M 1.8 1.4 L 4.4 4.0 M 4.4 1.4 L 1.8 4.0" stroke="{theme["x_eye"]}" stroke-width="1.4" stroke-linecap="round" />',
-        "        </g>",
+        *spark_elements,
+        *banner_elements,
         "      </g>",
         "    </g>",
         "  </g>",
-        f'  <g transform="translate({impact_xy[0]:.1f} {impact_xy[1]:.1f})" opacity="0">',
-        f'    <animate attributeName="opacity" values="0;0;1;1;0;0" keyTimes="{spark_kt}" dur="{t_total:.2f}s" repeatCount="indefinite" />',
-        f'    <path d="M 0 -11 L 2.2 -3.2 L 10 -6 L 4.2 0 L 10 6 L 2.2 3.2 L 0 11 L -2.2 3.2 L -10 6 L -4.2 0 L -10 -6 L -2.2 -3.2 Z" fill="{theme["spark"]}" />',
-        "  </g>",
-        '  <g filter="url(#go-dissolve)" opacity="0">',
-        f'    <animate attributeName="opacity" values="0;0;1;1;0;0" keyTimes="{banner_kt}" dur="{t_total:.2f}s" repeatCount="indefinite" />',
-        f'    <rect x="{cx_mid - card_w / 2:.1f}" y="{cy_mid - card_h / 2:.1f}" width="{card_w:.1f}" height="{card_h:.1f}" rx="12" fill="{theme["banner_bg"]}" fill-opacity="{theme["banner_bg_opacity"]}" stroke="{theme["banner_border"]}" stroke-width="1.25" />',
-        f'    <text x="{cx_mid:.1f}" y="{cy_mid - 6:.1f}" text-anchor="middle" fill="{theme["banner_title"]}" class="go-title">GAME OVER</text>',
-        f'    <line x1="{cx_mid - 56:.1f}" y1="{cy_mid + 2:.1f}" x2="{cx_mid + 56:.1f}" y2="{cy_mid + 2:.1f}" stroke="{theme["banner_divider"]}" stroke-width="1" />',
-        f'    <text x="{cx_mid:.1f}" y="{cy_mid + 18:.1f}" text-anchor="middle" fill="{theme["banner_sub"]}" class="go-sub">{score_label}</text>',
-        "  </g>",
+        f'  <line x1="{PAD_X}" y1="{cy_mid:.1f}" x2="{svg_w - PAD_X}" y2="{cy_mid:.1f}" stroke="{theme["crease"]}" stroke-width="2" stroke-linecap="round" opacity="0">',
+        f'    <animate attributeName="opacity" values="{";".join(crease_vals)}" keyTimes="{crease_kt}" dur="{t_total:.2f}s" repeatCount="indefinite" />',
+        "  </line>",
         "</svg>",
     ]
     return "\n".join(svg_parts)
@@ -544,22 +779,24 @@ def main():
         print("Error: GITHUB_REPOSITORY_OWNER and GITHUB_TOKEN must be set.", file=sys.stderr)
         sys.exit(1)
 
+    rng = random.Random()
     grid = fetch_contributions(username, token)
-    frames, eaten_at, apples, bonk_target, eaten_count = simulate_snake(grid)
+    rounds = [simulate_round(grid, rng, i) for i in range(NUM_ROUNDS)]
 
     os.makedirs("dist", exist_ok=True)
-    light_svg = build_svg(grid, frames, eaten_at, apples, bonk_target, eaten_count, "light")
-    dark_svg = build_svg(grid, frames, eaten_at, apples, bonk_target, eaten_count, "dark")
+    light_svg = build_svg(grid, rounds, "light")
+    dark_svg = build_svg(grid, rounds, "dark")
 
     with open("dist/github-contribution-grid-snake.svg", "w", encoding="utf-8") as f:
         f.write(light_svg)
     with open("dist/github-contribution-grid-snake-dark.svg", "w", encoding="utf-8") as f:
         f.write(dark_svg)
 
-    print(
-        f"Generated blue snake SVGs for {username}: {len(frames)} steps, "
-        f"{eaten_count} eaten ({len(apples)} bonus apples), max length {max(len(fr) for fr in frames)}."
+    summary = ", ".join(
+        f"R{i+1}: {len(rd['frames'])} steps / {rd['eaten_count']} eaten"
+        for i, rd in enumerate(rounds)
     )
+    print(f"Generated randomized folding snake SVGs for {username} ({summary}).")
 
 
 if __name__ == "__main__":
