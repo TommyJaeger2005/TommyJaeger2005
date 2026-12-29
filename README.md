@@ -28,3 +28,15 @@
 - **Mobile & Frontend:** TypeScript, React Native, Expo, HTML/CSS
 - **Backend & Data:** Java, Spring Boot, Spring Security, REST APIs, PostgreSQL, Python
 - **Cloud & DevOps:** Google Cloud Platform (GCP), GitHub Actions, Cloudflare Pages & Workers, Maestro
+
+---
+
+### Contribution Snake
+
+<div align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/TommyJaeger2005/TommyJaeger2005/output/github-contribution-grid-snake-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/TommyJaeger2005/TommyJaeger2005/output/github-contribution-grid-snake.svg" />
+    <img alt="GitHub contribution grid snake animation" src="https://raw.githubusercontent.com/TommyJaeger2005/TommyJaeger2005/output/github-contribution-grid-snake.svg" />
+  </picture>
+</div>
