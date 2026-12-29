@@ -4,11 +4,17 @@
   </a>
 
   <p>
-    <a href="https://TommyJaeger.com"><strong>Portfolio (TommyJaeger.com)</strong></a>
-    &nbsp;·&nbsp;
-    <a href="https://www.linkedin.com/in/thomas-jaeger-87b441331"><strong>LinkedIn</strong></a>
-    &nbsp;·&nbsp;
-    <a href="https://github.com/TommyJaeger2005"><strong>GitHub</strong></a>
+    <a href="https://TommyJaeger.com"><img src="./assets/btn-portfolio.svg" alt="Portfolio: TommyJaeger.com" height="36"
+    />
+    </a>
+    
+    &nbsp;
+    <a href="https://www.linkedin.com/in/thomas-jaeger-87b441331"><img src="./assets/btn-linkedin.svg" alt="LinkedIn"           height="36" />
+    </a>
+    
+    &nbsp;
+    <a href="https://github.com/TommyJaeger2005"><img src="./assets/btn-github.svg" alt="GitHub" height="36" />
+    </a>
   </p>
 </div>
 
