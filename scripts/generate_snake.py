@@ -3,7 +3,7 @@
 Generate light and dark animated GitHub Contribution Snake SVGs.
 - Solid, continuous blue snake body that grows as it eats contribution cells
 - Falls back to spawning red apples if the user has 0 (or very few) contributions
-- Intentionally bonks into itself at the end and plays a retro Game Over animation before restarting
+- Intentionally bonks into itself at the end and plays a dissolving Game Over overlay before restarting
 - Uses SVG SMIL animations (frame-locked across Safari, Chrome, and Firefox with zero JS)
 - Zero external dependencies (Python 3 standard library only)
 """
@@ -35,10 +35,12 @@ THEMES = {
         "spark": "#f59e0b",
         "apple": "#ef4444",
         "apple_leaf": "#22c55e",
-        "banner_bg": "#0f172a",
-        "banner_border": "#3b82f6",
-        "banner_title": "#f8fafc",
-        "banner_sub": "#93c5fd",
+        "banner_bg": "#ffffff",
+        "banner_bg_opacity": "0.94",
+        "banner_border": "#d0d7de",
+        "banner_divider": "#e2e8f0",
+        "banner_title": "#0f172a",
+        "banner_sub": "#2563eb",
     },
     "dark": {
         "levels": ["#161b22", "#0e4429", "#006d32", "#26a641", "#39d353"],
@@ -53,9 +55,11 @@ THEMES = {
         "apple": "#f87171",
         "apple_leaf": "#4ade80",
         "banner_bg": "#0d1117",
-        "banner_border": "#38bdf8",
-        "banner_title": "#f8fafc",
-        "banner_sub": "#7dd3fc",
+        "banner_bg_opacity": "0.92",
+        "banner_border": "#30363d",
+        "banner_divider": "#21262d",
+        "banner_title": "#e6edf3",
+        "banner_sub": "#38bdf8",
     },
 }
 
@@ -154,7 +158,6 @@ def flood_fill_count(start, blocked, width, height, limit=80):
 def spawn_bonus_apples(width, height, existing_targets, forbidden, desired_total=12):
     """Spawn deterministic apples across the grid when contributions are 0 or very sparse."""
     apples = set()
-    # Spread candidates evenly across the grid
     xs = [int(round(4 + i * (width - 8) / 11.0)) for i in range(12)]
     ys = [1, 5, 2, 4, 1, 5, 3, 1, 5, 2, 4, 3]
     for x, y in zip(xs, ys):
@@ -173,12 +176,10 @@ def seek_self_bonk(snake, frames, width, height):
         neck = snake[1]
         body_targets = set(snake[2:-1])
 
-        # 1. If already adjacent to our own body (excluding neck & moving tail), bonk immediately!
         for nb in neighbors(head, width, height):
             if nb in body_targets:
                 return nb
 
-        # 2. Try a tight 90-degree turn (clockwise or counter-clockwise) to curl into ourselves
         dx = head[0] - neck[0]
         dy = head[1] - neck[1]
         cw = (-dy, dx)
@@ -188,7 +189,6 @@ def seek_self_bonk(snake, frames, width, height):
         blocked = set(snake[:-1])
         chosen = None
 
-        # Prefer turning toward the interior of the grid so the 3-step loop stays in bounds
         turn_candidates = [cw, ccw]
         if head[1] >= height - 2:
             turn_candidates.sort(key=lambda d: d[1])
@@ -202,7 +202,6 @@ def seek_self_bonk(snake, frames, width, height):
                 break
 
         if chosen is None:
-            # Completely boxed in: bonk into any adjacent body cell
             for nb in neighbors(head, width, height):
                 if nb != neck:
                     return nb
@@ -211,7 +210,6 @@ def seek_self_bonk(snake, frames, width, height):
         snake = [chosen] + snake[:-1]
         frames.append(list(snake))
 
-    # Fallback: bonk forward if loop limit hit
     head, neck = snake[0], snake[1]
     return (head[0] + (head[0] - neck[0]), head[1] + (head[1] - neck[1]))
 
@@ -224,7 +222,6 @@ def simulate_snake(grid, max_len=MAX_LEN, max_eat_steps=MAX_EAT_STEPS):
     snake = [(2, 3), (1, 3), (0, 3)]
     forbidden = set(snake)
 
-    # If the user has 0 (or < 6) contributions, spawn red apples so the snake still eats, grows, and bonks
     apples = set()
     if len(real_targets) == 0:
         apples = spawn_bonus_apples(width, height, real_targets, forbidden, desired_total=12)
@@ -249,7 +246,6 @@ def simulate_snake(grid, max_len=MAX_LEN, max_eat_steps=MAX_EAT_STEPS):
         blocked = set(snake[:-1])
         candidate = bfs_nearest_target(head, targets, blocked, width, height)
 
-        # Avoid stepping into a tight dead end while still eating
         if candidate is not None and len(snake) > 10:
             will_grow = candidate in targets and len(snake) < max_len
             future_body = set([candidate] + (snake if will_grow else snake[:-1]))
@@ -344,7 +340,7 @@ def build_svg(grid, frames, eaten_at, apples, bonk_target, eaten_count, theme_na
     t_move = (move_frames - 1) * step_dur
     t_bonk_peak = t_move + 0.09
     t_bonk_recoil = t_move + 0.20
-    t_gameover = 3.20
+    t_gameover = 3.40
     t_total = t_move + t_gameover
 
     max_seg = max(len(f) for f in frames)
@@ -443,55 +439,61 @@ def build_svg(grid, frames, eaten_at, apples, bonk_target, eaten_count, theme_na
     rot_vals.append(rot_vals[-1])
     rot_kt = format_keytimes(rot_times, t_total)
 
-    # 5. Arcade blink / fade-out of snake after bonk
-    blink_times = [
+    # 5. Post-bonk snake dissolve
+    snake_fade_times = [
         0.0,
-        t_bonk_recoil + 0.05,
+        t_bonk_recoil + 0.08,
         t_bonk_recoil + 0.22,
-        t_bonk_recoil + 0.39,
-        t_bonk_recoil + 0.56,
-        t_bonk_recoil + 0.73,
-        t_bonk_recoil + 0.90,
-        t_bonk_recoil + 1.10,
+        t_bonk_recoil + 0.36,
+        t_bonk_recoil + 0.95,
         t_total - 0.05,
         t_total,
     ]
-    blink_vals = "1;1;0.18;1;0.18;1;0.18;0;0;1"
-    blink_kt = format_keytimes(blink_times, t_total)
+    snake_fade_vals = "1;1;0.35;0.85;0;0;1"
+    snake_fade_kt = format_keytimes(snake_fade_times, t_total)
 
     # Alive eyes vs X-eyes switch at bonk impact
     eye_kt = format_keytimes([0.0, t_bonk_peak, t_total - 0.05, t_total], t_total)
 
     # Impact star burst at collision point
     spark_kt = format_keytimes(
-        [0.0, t_bonk_peak - 0.01, t_bonk_peak, t_bonk_peak + 0.45, t_bonk_peak + 0.75, t_total],
+        [0.0, t_bonk_peak - 0.01, t_bonk_peak, t_bonk_peak + 0.40, t_bonk_peak + 0.70, t_total],
         t_total,
     )
 
-    # Game Over banner fade in/out
+    # Dissolving Game Over card (blur + opacity dissolve in, hold, dissolve out)
     banner_kt = format_keytimes(
-        [0.0, t_bonk_recoil + 0.30, t_bonk_recoil + 0.55, t_total - 0.45, t_total - 0.15, t_total],
+        [0.0, t_bonk_recoil + 0.25, t_bonk_recoil + 0.75, t_total - 0.90, t_total - 0.15, t_total],
         t_total,
     )
 
     cx_mid = svg_w / 2.0
     cy_mid = svg_h / 2.0
-    score_label = f"SCORE: {eaten_count}  ·  LEN: {max_seg}"
+    card_w = 204.0
+    card_h = 54.0
+    score_label = f"SCORE  {eaten_count}"
 
     svg_parts = [
-        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {svg_w} {svg_h}" width="{svg_w}" height="{svg_h}" role="img" aria-label="Blue growing GitHub contribution snake with game over animation">',
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {svg_w} {svg_h}" width="{svg_w}" height="{svg_h}" role="img" aria-label="Blue growing GitHub contribution snake with dissolving game over animation">',
+        "  <defs>",
+        '    <filter id="go-dissolve" x="-25%" y="-35%" width="150%" height="170%">',
+        '      <feGaussianBlur in="SourceGraphic" stdDeviation="0">',
+        f'        <animate attributeName="stdDeviation" values="6;6;0;0;7;7" keyTimes="{banner_kt}" dur="{t_total:.2f}s" repeatCount="indefinite" />',
+        "      </feGaussianBlur>",
+        "    </filter>",
+        "  </defs>",
         "  <style>",
         "    .tongue { animation: tongue-flicker 0.8s ease-in-out infinite; transform-origin: 6px 0px; }",
         "    @keyframes tongue-flicker { 0%, 60%, 100% { transform: scaleX(0.2); opacity: 0.2; } 72%, 88% { transform: scaleX(1); opacity: 1; } }",
-        "    .go-title { font: 800 18px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; letter-spacing: 2.5px; }",
-        "    .go-sub { font: 600 11px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; letter-spacing: 1px; }",
+        "    .go-title { font: 700 15px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; letter-spacing: 3px; }",
+        "    .go-sub { font: 600 12px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; letter-spacing: 1.5px; }",
         "  </style>",
         "  <g>",
         *cell_elements,
         *apple_elements,
         "  </g>",
         "  <g>",
-        f'    <animate attributeName="opacity" values="{blink_vals}" keyTimes="{blink_kt}" dur="{t_total:.2f}s" repeatCount="indefinite" />',
+        f'    <animate attributeName="opacity" values="{snake_fade_vals}" keyTimes="{snake_fade_kt}" dur="{t_total:.2f}s" repeatCount="indefinite" />',
         f'    <polyline fill="none" stroke="{theme["body"]}" stroke-width="10.4" stroke-linecap="round" stroke-linejoin="round" points="{body_values[0]}">',
         f'      <animate attributeName="points" values="{body_vals_str}" keyTimes="{body_kt}" dur="{t_total:.2f}s" repeatCount="indefinite" />',
         "    </polyline>",
@@ -523,11 +525,12 @@ def build_svg(grid, frames, eaten_at, apples, bonk_target, eaten_count, theme_na
         f'    <animate attributeName="opacity" values="0;0;1;1;0;0" keyTimes="{spark_kt}" dur="{t_total:.2f}s" repeatCount="indefinite" />',
         f'    <path d="M 0 -11 L 2.2 -3.2 L 10 -6 L 4.2 0 L 10 6 L 2.2 3.2 L 0 11 L -2.2 3.2 L -10 6 L -4.2 0 L -10 -6 L -2.2 -3.2 Z" fill="{theme["spark"]}" />',
         "  </g>",
-        f'  <g opacity="0">',
-        f'    <animate attributeName="opacity" values="0;0;0.96;0.96;0;0" keyTimes="{banner_kt}" dur="{t_total:.2f}s" repeatCount="indefinite" />',
-        f'    <rect x="{cx_mid - 118:.1f}" y="{cy_mid - 29:.1f}" width="236" height="58" rx="10" fill="{theme["banner_bg"]}" stroke="{theme["banner_border"]}" stroke-width="2" />',
-        f'    <text x="{cx_mid:.1f}" y="{cy_mid - 4:.1f}" text-anchor="middle" fill="{theme["banner_title"]}" class="go-title">GAME OVER</text>',
-        f'    <text x="{cx_mid:.1f}" y="{cy_mid + 16:.1f}" text-anchor="middle" fill="{theme["banner_sub"]}" class="go-sub">{score_label}</text>',
+        '  <g filter="url(#go-dissolve)" opacity="0">',
+        f'    <animate attributeName="opacity" values="0;0;1;1;0;0" keyTimes="{banner_kt}" dur="{t_total:.2f}s" repeatCount="indefinite" />',
+        f'    <rect x="{cx_mid - card_w / 2:.1f}" y="{cy_mid - card_h / 2:.1f}" width="{card_w:.1f}" height="{card_h:.1f}" rx="12" fill="{theme["banner_bg"]}" fill-opacity="{theme["banner_bg_opacity"]}" stroke="{theme["banner_border"]}" stroke-width="1.25" />',
+        f'    <text x="{cx_mid:.1f}" y="{cy_mid - 6:.1f}" text-anchor="middle" fill="{theme["banner_title"]}" class="go-title">GAME OVER</text>',
+        f'    <line x1="{cx_mid - 56:.1f}" y1="{cy_mid + 2:.1f}" x2="{cx_mid + 56:.1f}" y2="{cy_mid + 2:.1f}" stroke="{theme["banner_divider"]}" stroke-width="1" />',
+        f'    <text x="{cx_mid:.1f}" y="{cy_mid + 18:.1f}" text-anchor="middle" fill="{theme["banner_sub"]}" class="go-sub">{score_label}</text>',
         "  </g>",
         "</svg>",
     ]
