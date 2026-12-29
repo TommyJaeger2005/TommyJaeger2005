@@ -2,10 +2,10 @@
 """
 Generate light and dark animated GitHub Contribution Snake SVGs.
 - Solid, continuous blue snake body that grows as it eats contribution cells
-- Multi-round randomized pathfinding so every round (and daily rebuild) plays differently
-- Falls back to spawning random red apples if the user has 0 (or very few) contributions
-- Intentionally bonks into itself, shows a clean score-only Game Over card, and folds the
-  entire screen shut before unfolding into the next round (zero post-death flash)
+- Smooth, momentum-preserving pathfinding (straight runs, minimal turns) with varied routes per round
+- Falls back to spawning red apples if the user has 0 (or very few) contributions
+- Intentionally bonks into itself, displays a clean score-only Game Over card, and plays a
+  longer full-screen fold-up / unfold transition before the next round (zero post-death flash)
 - Zero external dependencies (Python 3 standard library only)
 """
 
@@ -123,55 +123,84 @@ def fetch_contributions(username: str, token: str):
     return grid
 
 
-def neighbors(pos, width, height, rng=None):
+def ordered_dirs(heading, prefer_vertical=False):
+    """Order directions to preserve straight-line momentum and avoid zigzagging."""
+    hx, hy = heading
+    base = [(0, 1), (0, -1), (1, 0), (-1, 0)] if prefer_vertical else [(1, 0), (-1, 0), (0, 1), (0, -1)]
+    if (hx, hy) in base:
+        base.remove((hx, hy))
+        return [(hx, hy)] + base
+    return base
+
+
+def neighbors(pos, width, height, heading=(1, 0), prefer_vertical=False):
     x, y = pos
-    dirs = [(1, 0), (0, 1), (-1, 0), (0, -1)]
-    if rng is not None:
-        rng.shuffle(dirs)
-    for dx, dy in dirs:
+    for dx, dy in ordered_dirs(heading, prefer_vertical):
         nx, ny = x + dx, y + dy
         if 0 <= nx < width and 0 <= ny < height:
-            yield (nx, ny)
+            yield (nx, ny), (dx, dy)
 
 
-def bfs_step_to_goal(start, goal, blocked, width, height, rng):
-    q = deque([(start, None)])
-    visited = {start}
+def bfs_smooth_step_to_goal(start, goal, heading, blocked, width, height, prefer_vertical=False):
+    """
+    Shortest path to goal with minimum turns (0-1 BFS / turn-penalized priority),
+    so the snake travels in clean straight runs instead of jagged zigzags.
+    """
+    # Track best (distance, turns) per cell
+    best = {start: (0, 0)}
+    q = deque([(start, heading, None, 0, 0)])
+    goal_best = None
+    best_first_step = None
+
     while q:
-        curr, first_step = q.popleft()
-        for nxt in neighbors(curr, width, height, rng):
-            if nxt in visited or nxt in blocked:
+        curr, cur_dir, first_step, dist, turns = q.popleft()
+        if goal_best is not None and dist >= goal_best[0]:
+            continue
+
+        for nxt, nxt_dir in neighbors(curr, width, height, cur_dir, prefer_vertical):
+            if nxt in blocked:
                 continue
+            nd = dist + 1
+            nt = turns + (0 if nxt_dir == cur_dir else 1)
             step = nxt if first_step is None else first_step
+
             if nxt == goal:
-                return step
-            visited.add(nxt)
-            q.append((nxt, step))
-    return None
+                if goal_best is None or (nd, nt) < goal_best:
+                    goal_best = (nd, nt)
+                    best_first_step = step
+                continue
+
+            prev = best.get(nxt)
+            if prev is None or (nd, nt) < prev:
+                best[nxt] = (nd, nt)
+                q.append((nxt, nxt_dir, step, nd, nt))
+
+    return best_first_step
 
 
-def bfs_pick_random_target(start, targets, blocked, width, height, rng, sample_k=5):
-    """Find up to sample_k nearest reachable targets and pick one randomly for varied routes."""
-    q = deque([start])
+def bfs_pick_next_target(start, heading, targets, blocked, width, height, rng, prefer_vertical=False):
+    """Pick cleanly from the 2-3 nearest reachable targets so routes stay natural yet varied."""
+    q = deque([(start, heading)])
     visited = {start}
     found = []
-    while q and len(found) < sample_k:
-        curr = q.popleft()
-        for nxt in neighbors(curr, width, height, rng):
+    while q and len(found) < 3:
+        curr, cur_dir = q.popleft()
+        for nxt, nxt_dir in neighbors(curr, width, height, cur_dir, prefer_vertical):
             if nxt in visited or nxt in blocked:
                 continue
             visited.add(nxt)
             if nxt in targets:
                 found.append(nxt)
-                if len(found) >= sample_k:
+                if len(found) >= 3:
                     break
-            q.append(nxt)
+            q.append((nxt, nxt_dir))
+
     if not found:
         return None
-    # Occasionally pick a totally random reachable-ish target for cross-board runs
-    if len(targets) > sample_k and rng.random() < 0.22:
-        return rng.choice(list(targets))
-    return rng.choice(found)
+    # Favor the closest target most of the time, occasionally choosing 2nd/3rd nearest for variety
+    if len(found) == 1 or rng.random() < 0.65:
+        return found[0]
+    return rng.choice(found[1:])
 
 
 def flood_fill_count(start, blocked, width, height, limit=80):
@@ -179,7 +208,7 @@ def flood_fill_count(start, blocked, width, height, limit=80):
     visited = {start}
     while q and len(visited) < limit:
         curr = q.popleft()
-        for nxt in neighbors(curr, width, height):
+        for nxt, _ in neighbors(curr, width, height):
             if nxt in visited or nxt in blocked:
                 continue
             visited.add(nxt)
@@ -188,17 +217,16 @@ def flood_fill_count(start, blocked, width, height, limit=80):
 
 
 def random_start_snake(width, height, rng, round_idx):
-    """Pick varied starting edges/rows so each round begins differently."""
+    """Vary starting edge and row per round so each round plays a distinct pattern."""
     row = rng.randint(1, height - 2)
-    # Alternate side preference across rounds, with randomness
-    start_right = (round_idx % 2 == 1) if rng.random() < 0.75 else (rng.random() < 0.5)
+    start_right = round_idx % 2 == 1
     if start_right and width >= 6:
         return [(width - 3, row), (width - 2, row), (width - 1, row)]
     return [(2, row), (1, row), (0, row)]
 
 
 def spawn_random_apples(width, height, existing_targets, forbidden, rng, desired_total=12):
-    """Spawn randomized apples across the grid when contributions are 0 or sparse."""
+    """Spawn well-spaced apples across the grid when contributions are 0 or sparse."""
     apples = set()
     candidates = [
         (x, y)
@@ -210,8 +238,7 @@ def spawn_random_apples(width, height, existing_targets, forbidden, rng, desired
     for pt in candidates:
         if len(existing_targets) + len(apples) >= desired_total:
             break
-        # Keep apples somewhat spread out so the snake travels across the grid
-        if all(abs(pt[0] - ax) + abs(pt[1] - ay) >= 4 for ax, ay in apples):
+        if all(abs(pt[0] - ax) + abs(pt[1] - ay) >= 5 for ax, ay in apples):
             apples.add(pt)
     for pt in candidates:
         if len(existing_targets) + len(apples) >= desired_total:
@@ -221,16 +248,16 @@ def spawn_random_apples(width, height, existing_targets, forbidden, rng, desired
 
 
 def seek_self_bonk(snake, frames, width, height, rng):
-    """Steer the snake into its own body for an authentic self-bonk ending."""
+    """Steer the snake cleanly into a tight loop so it bonks into its own body."""
     prefer_cw = rng.random() < 0.5
     for _ in range(14):
         head = snake[0]
         neck = snake[1]
         body_targets = set(snake[2:-1])
 
-        adj_body = [nb for nb in neighbors(head, width, height, rng) if nb in body_targets]
-        if adj_body:
-            return adj_body[0]
+        for nb, _ in neighbors(head, width, height):
+            if nb in body_targets:
+                return nb
 
         dx = head[0] - neck[0]
         dy = head[1] - neck[1]
@@ -253,7 +280,7 @@ def seek_self_bonk(snake, frames, width, height, rng):
                 break
 
         if chosen is None:
-            for nb in neighbors(head, width, height, rng):
+            for nb, _ in neighbors(head, width, height):
                 if nb != neck:
                     return nb
             return (head[0] + dx, head[1] + dy)
@@ -272,6 +299,7 @@ def simulate_round(grid, rng, round_idx, max_len=MAX_LEN, max_eat_steps=MAX_EAT_
     real_targets = {(x, y) for y in range(height) for x in range(width) if grid[y][x] > 0}
     snake = random_start_snake(width, height, rng, round_idx)
     forbidden = set(snake)
+    prefer_vertical = (round_idx % 2 == 1)
 
     apples = set()
     if len(real_targets) == 0:
@@ -295,31 +323,28 @@ def simulate_round(grid, rng, round_idx, max_len=MAX_LEN, max_eat_steps=MAX_EAT_
             break
 
         head = snake[0]
+        neck = snake[1]
+        heading = (head[0] - neck[0], head[1] - neck[1])
         blocked = set(snake[:-1])
 
-        # Commit to a randomized target until eaten or unreachable
         if current_goal is None or current_goal not in targets:
-            current_goal = bfs_pick_random_target(head, targets, blocked, width, height, rng)
+            current_goal = bfs_pick_next_target(
+                head, heading, targets, blocked, width, height, rng, prefer_vertical
+            )
 
         candidate = None
         if current_goal is not None:
-            candidate = bfs_step_to_goal(head, current_goal, blocked, width, height, rng)
+            candidate = bfs_smooth_step_to_goal(
+                head, current_goal, heading, blocked, width, height, prefer_vertical
+            )
             if candidate is None:
-                current_goal = bfs_pick_random_target(head, targets, blocked, width, height, rng)
+                current_goal = bfs_pick_next_target(
+                    head, heading, targets, blocked, width, height, rng, prefer_vertical
+                )
                 if current_goal is not None:
-                    candidate = bfs_step_to_goal(head, current_goal, blocked, width, height, rng)
-
-        # Occasional playful detour when there's plenty of room so movement feels organic
-        if candidate is not None and candidate not in targets and rng.random() < 0.12:
-            safe_alts = []
-            for nxt in neighbors(head, width, height, rng):
-                if nxt in blocked or nxt == candidate:
-                    continue
-                future_body = set([nxt] + snake[:-1])
-                if flood_fill_count(nxt, future_body - {nxt}, width, height, limit=40) >= max(18, len(snake)):
-                    safe_alts.append(nxt)
-            if safe_alts:
-                candidate = rng.choice(safe_alts)
+                    candidate = bfs_smooth_step_to_goal(
+                        head, current_goal, heading, blocked, width, height, prefer_vertical
+                    )
 
         # Safety check: avoid stepping into a tight dead end while still eating
         if candidate is not None and len(snake) > 10:
@@ -332,12 +357,14 @@ def simulate_round(grid, rng, round_idx, max_len=MAX_LEN, max_eat_steps=MAX_EAT_
         if candidate is None:
             best_move = None
             best_score = -1
-            for nxt in neighbors(head, width, height, rng):
+            for nxt, nxt_dir in neighbors(head, width, height, heading, prefer_vertical):
                 if nxt in blocked:
                     continue
                 future_body = set([nxt] + snake[:-1])
                 score = flood_fill_count(nxt, future_body - {nxt}, width, height, limit=80)
                 if nxt in targets:
+                    score += 4
+                if nxt_dir == heading:
                     score += 2
                 if score > best_score:
                     best_score = score
@@ -423,21 +450,22 @@ def build_svg(grid, rounds, theme_name):
 
     global_max_seg = max(len(f) for rd in rounds for f in rd["frames"])
 
-    # Compute timeline offsets for each round
-    # Each round: unfold (0.38s) -> move -> bonk (0.20s) -> game over hold (1.65s) -> fold-up (0.44s) -> hidden pause (0.22s)
-    unfold_dur = 0.38
-    bonk_peak_off = 0.09
-    bonk_recoil_off = 0.20
-    gameover_hold = 1.65
-    fold_y_dur = 0.24
-    fold_x_dur = 0.20
-    hidden_pause = 0.22
+    # Extended, cinematic ending & fold/unfold timings
+    unfold_x_dur = 0.30
+    unfold_y_dur = 0.45
+    unfold_dur = unfold_x_dur + unfold_y_dur
+    bonk_peak_off = 0.10
+    bonk_recoil_off = 0.24
+    gameover_hold = 2.65
+    fold_y_dur = 0.55
+    fold_x_dur = 0.45
+    hidden_pause = 0.36
 
     timeline = []
     cursor = 0.0
     for rd in rounds:
         n_frames = len(rd["frames"])
-        step_dur = max(0.068, min(0.105, 13.5 / max(1, n_frames - 1)))
+        step_dur = max(0.072, min(0.105, 13.5 / max(1, n_frames - 1)))
         t_start = cursor
         t_move_start = t_start + unfold_dur
         t_move_end = t_move_start + (n_frames - 1) * step_dur
@@ -469,7 +497,7 @@ def build_svg(grid, rounds, theme_name):
 
     t_total = cursor
 
-    # 1. Full-screen fold/unfold transform & visibility (guaranteed opacity=0 at t=0 and t=t_total -> zero flash)
+    # 1. Full-screen fold/unfold transform & visibility (opacity=0 at t=0 and t=t_total -> zero flash)
     screen_scale_times = []
     screen_scale_vals = []
     screen_vis_times = []
@@ -477,7 +505,7 @@ def build_svg(grid, rounds, theme_name):
     crease_times = []
     crease_vals = []
 
-    for idx, tl in enumerate(timeline):
+    for tl in timeline:
         ts = tl["t_start"]
         tf_s = tl["t_fold_start"]
         tf_m = tl["t_fold_mid"]
@@ -485,21 +513,22 @@ def build_svg(grid, rounds, theme_name):
         te = tl["t_end"]
 
         # Unfold open at start of round
-        screen_scale_times.extend([ts, ts + 0.02, ts + 0.16, ts + unfold_dur])
-        screen_scale_vals.extend(["0 0", "0 0.03", "1 0.03", "1 1"])
+        screen_scale_times.extend([ts, ts + 0.02, ts + unfold_x_dur, ts + unfold_dur])
+        screen_scale_vals.extend(["0 0", "0 0.025", "1 0.025", "1 1"])
 
         screen_vis_times.extend([ts, ts + 0.02, tf_e, tf_e + 0.02])
         screen_vis_vals.extend(["0", "1", "1", "0"])
 
-        # Fold shut at end of round
+        # Slow, deliberate full-screen fold shut at end of round
         screen_scale_times.extend([tf_s, tf_m, tf_e, te])
-        screen_scale_vals.extend(["1 1", "1 0.03", "0 0.03", "0 0"])
+        screen_scale_vals.extend(["1 1", "1 0.025", "0 0.025", "0 0"])
 
-        # Brief blue crease glow as the screen folds/unfolds horizontally
-        crease_times.extend([ts, ts + 0.14, ts + 0.24, tf_m - 0.04, tf_m, tf_e, te])
+        # Glowing horizontal crease during fold/unfold
+        crease_times.extend(
+            [ts, ts + unfold_x_dur * 0.8, ts + unfold_dur * 0.75, tf_m - 0.12, tf_m, tf_e, te]
+        )
         crease_vals.extend(["0", "0.9", "0", "0", "0.95", "0", "0"])
 
-    # Ensure terminal state at t_total is completely hidden & folded
     if screen_vis_times[-1] < t_total:
         screen_vis_times.append(t_total)
         screen_vis_vals.append("0")
@@ -602,13 +631,11 @@ def build_svg(grid, rounds, theme_name):
         first_poly = polyline_str(first_coords, global_max_seg)
         first_head = f"{first_coords[0][0]:.1f} {first_coords[0][1]:.1f}"
 
-        # Hold initial pose while unfolding
         t_pose_start = 0.0 if idx == 0 else timeline[idx - 1]["t_reset"]
         body_times.append(t_pose_start)
         body_values.append(first_poly)
         head_pos_vals.append(first_head)
 
-        # Movement frames
         for i, f in enumerate(frames):
             t_f = tl["t_move_start"] + i * step_dur
             coords = [cell_center(x, y) for (x, y) in f]
@@ -616,7 +643,6 @@ def build_svg(grid, rounds, theme_name):
             body_values.append(polyline_str(coords, global_max_seg))
             head_pos_vals.append(f"{coords[0][0]:.1f} {coords[0][1]:.1f}")
 
-        # Bonk lunge & recoil
         last_coords = [cell_center(x, y) for (x, y) in frames[-1]]
         last_head_xy = last_coords[0]
         bonk_xy = cell_center(*bonk_target)
@@ -641,7 +667,6 @@ def build_svg(grid, rounds, theme_name):
             ]
         )
 
-        # Head rotation for this round
         round_angles = []
         for t_i, f in enumerate(frames):
             if t_i + 1 < n_frames:
@@ -656,7 +681,6 @@ def build_svg(grid, rounds, theme_name):
                 rot_times.append(tl["t_move_start"] + t_i * step_dur)
                 rot_vals.append(str(round_angles[t_i]))
 
-        # Alive -> X-eyes at bonk peak, reset while folded shut
         alive_times.append(tl["t_bonk_peak"])
         alive_vals.append("0")
         dead_times.append(tl["t_bonk_peak"])
@@ -669,7 +693,7 @@ def build_svg(grid, rounds, theme_name):
 
         # Per-round impact spark
         sp_kt = format_keytimes(
-            [0.0, tl["t_bonk_peak"] - 0.01, tl["t_bonk_peak"], tl["t_bonk_peak"] + 0.35, tl["t_bonk_peak"] + 0.65, t_total],
+            [0.0, tl["t_bonk_peak"] - 0.01, tl["t_bonk_peak"], tl["t_bonk_peak"] + 0.55, tl["t_bonk_peak"] + 0.95, t_total],
             t_total,
         )
         spark_elements.append(
@@ -679,12 +703,12 @@ def build_svg(grid, rounds, theme_name):
             f"</g>"
         )
 
-        # Per-round clean score-only Game Over card (stays visible as the whole screen folds shut!)
+        # Per-round clean score-only Game Over card (stays visible while the whole screen folds shut)
         card_w = 200.0
         card_h = 54.0
         score_label = f"SCORE  {rd['eaten_count']}"
-        t_go_in = tl["t_bonk_recoil"] + 0.12
-        t_go_full = tl["t_bonk_recoil"] + 0.30
+        t_go_in = tl["t_bonk_recoil"] + 0.16
+        t_go_full = tl["t_bonk_recoil"] + 0.50
         b_times = [0.0, t_go_in, t_go_full, tl["t_fold_end"] + 0.02, tl["t_reset"], t_total]
         b_vals = "0;0;1;1;0;0"
         b_kt = format_keytimes(b_times, t_total)
@@ -698,7 +722,6 @@ def build_svg(grid, rounds, theme_name):
             f"</g>"
         )
 
-    # Finalize end timestamps at t_total
     body_times.append(t_total)
     body_values.append(body_values[-1])
     head_pos_vals.append(head_pos_vals[-1])
@@ -715,7 +738,7 @@ def build_svg(grid, rounds, theme_name):
     dead_kt = format_keytimes(dead_times, t_total)
 
     svg_parts = [
-        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {svg_w} {svg_h}" width="{svg_w}" height="{svg_h}" role="img" aria-label="Randomized blue growing GitHub contribution snake with folding screen transition">',
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {svg_w} {svg_h}" width="{svg_w}" height="{svg_h}" role="img" aria-label="Smooth blue growing GitHub contribution snake with folding screen transition">',
         "  <style>",
         "    .tongue { animation: tongue-flicker 0.8s ease-in-out infinite; transform-origin: 6px 0px; }",
         "    @keyframes tongue-flicker { 0%, 60%, 100% { transform: scaleX(0.2); opacity: 0.2; } 72%, 88% { transform: scaleX(1); opacity: 1; } }",
@@ -796,7 +819,7 @@ def main():
         f"R{i+1}: {len(rd['frames'])} steps / {rd['eaten_count']} eaten"
         for i, rd in enumerate(rounds)
     )
-    print(f"Generated randomized folding snake SVGs for {username} ({summary}).")
+    print(f"Generated smooth folding snake SVGs for {username} ({summary}).")
 
 
 if __name__ == "__main__":
