@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """
 Generate light and dark animated GitHub Contribution Snake SVGs.
-- Starts at 3 segments and grows as it eats contribution cells
-- Renders a tapered, scaled snake body with directional eyes and a flickering forked tongue
+- Solid, continuous blue snake body that grows as it eats contribution cells
+- Falls back to spawning red apples if the user has 0 (or very few) contributions
+- Intentionally bonks into itself at the end and plays a retro Game Over animation before restarting
+- Uses SVG SMIL animations (frame-locked across Safari, Chrome, and Firefox with zero JS)
 - Zero external dependencies (Python 3 standard library only)
 """
 
@@ -23,23 +25,37 @@ LEVEL_MAP = {
 THEMES = {
     "light": {
         "levels": ["#ebedf0", "#9be9a8", "#40c463", "#30a14e", "#216e39"],
-        "head": "#15803d",
-        "head_highlight": "#22c55e",
-        "body_start": (22, 163, 74),
-        "body_end": (20, 83, 45),
+        "body": "#2563eb",
+        "head": "#1d4ed8",
+        "head_highlight": "#60a5fa",
         "eye_white": "#ffffff",
         "eye_pupil": "#0f172a",
+        "x_eye": "#ffffff",
         "tongue": "#ef4444",
+        "spark": "#f59e0b",
+        "apple": "#ef4444",
+        "apple_leaf": "#22c55e",
+        "banner_bg": "#0f172a",
+        "banner_border": "#3b82f6",
+        "banner_title": "#f8fafc",
+        "banner_sub": "#93c5fd",
     },
     "dark": {
         "levels": ["#161b22", "#0e4429", "#006d32", "#26a641", "#39d353"],
-        "head": "#4ade80",
-        "head_highlight": "#86efac",
-        "body_start": (34, 197, 94),
-        "body_end": (21, 128, 61),
+        "body": "#38bdf8",
+        "head": "#0ea5e9",
+        "head_highlight": "#7dd3fc",
         "eye_white": "#f8fafc",
-        "eye_pupil": "#0d1117",
+        "eye_pupil": "#0f172a",
+        "x_eye": "#0f172a",
         "tongue": "#fb7185",
+        "spark": "#facc15",
+        "apple": "#f87171",
+        "apple_leaf": "#4ade80",
+        "banner_bg": "#0d1117",
+        "banner_border": "#38bdf8",
+        "banner_title": "#f8fafc",
+        "banner_sub": "#7dd3fc",
     },
 }
 
@@ -47,8 +63,8 @@ PITCH = 14
 CELL = 10
 PAD_X = 16
 PAD_Y = 16
-MAX_LEN = 42
-MAX_STEPS = 420
+MAX_LEN = 36
+MAX_EAT_STEPS = 250
 
 
 def fetch_contributions(username: str, token: str):
@@ -135,12 +151,87 @@ def flood_fill_count(start, blocked, width, height, limit=80):
     return len(visited)
 
 
-def simulate_snake(grid, max_len=MAX_LEN, max_steps=MAX_STEPS):
+def spawn_bonus_apples(width, height, existing_targets, forbidden, desired_total=12):
+    """Spawn deterministic apples across the grid when contributions are 0 or very sparse."""
+    apples = set()
+    # Spread candidates evenly across the grid
+    xs = [int(round(4 + i * (width - 8) / 11.0)) for i in range(12)]
+    ys = [1, 5, 2, 4, 1, 5, 3, 1, 5, 2, 4, 3]
+    for x, y in zip(xs, ys):
+        if len(existing_targets) + len(apples) >= desired_total:
+            break
+        pt = (max(0, min(width - 1, x)), max(0, min(height - 1, y)))
+        if pt not in existing_targets and pt not in forbidden:
+            apples.add(pt)
+    return apples
+
+
+def seek_self_bonk(snake, frames, width, height):
+    """Steer the snake into its own body for an authentic self-bonk ending."""
+    for _ in range(14):
+        head = snake[0]
+        neck = snake[1]
+        body_targets = set(snake[2:-1])
+
+        # 1. If already adjacent to our own body (excluding neck & moving tail), bonk immediately!
+        for nb in neighbors(head, width, height):
+            if nb in body_targets:
+                return nb
+
+        # 2. Try a tight 90-degree turn (clockwise or counter-clockwise) to curl into ourselves
+        dx = head[0] - neck[0]
+        dy = head[1] - neck[1]
+        cw = (-dy, dx)
+        ccw = (dy, -dx)
+        straight = (dx, dy)
+
+        blocked = set(snake[:-1])
+        chosen = None
+
+        # Prefer turning toward the interior of the grid so the 3-step loop stays in bounds
+        turn_candidates = [cw, ccw]
+        if head[1] >= height - 2:
+            turn_candidates.sort(key=lambda d: d[1])
+        elif head[1] <= 1:
+            turn_candidates.sort(key=lambda d: -d[1])
+
+        for tdx, tdy in turn_candidates + [straight]:
+            nxt = (head[0] + tdx, head[1] + tdy)
+            if 0 <= nxt[0] < width and 0 <= nxt[1] < height and nxt not in blocked:
+                chosen = nxt
+                break
+
+        if chosen is None:
+            # Completely boxed in: bonk into any adjacent body cell
+            for nb in neighbors(head, width, height):
+                if nb != neck:
+                    return nb
+            return (head[0] + dx, head[1] + dy)
+
+        snake = [chosen] + snake[:-1]
+        frames.append(list(snake))
+
+    # Fallback: bonk forward if loop limit hit
+    head, neck = snake[0], snake[1]
+    return (head[0] + (head[0] - neck[0]), head[1] + (head[1] - neck[1]))
+
+
+def simulate_snake(grid, max_len=MAX_LEN, max_eat_steps=MAX_EAT_STEPS):
     height = len(grid)
     width = len(grid[0])
-    targets = {(x, y) for y in range(height) for x in range(width) if grid[y][x] > 0}
 
+    real_targets = {(x, y) for y in range(height) for x in range(width) if grid[y][x] > 0}
     snake = [(2, 3), (1, 3), (0, 3)]
+    forbidden = set(snake)
+
+    # If the user has 0 (or < 6) contributions, spawn red apples so the snake still eats, grows, and bonks
+    apples = set()
+    if len(real_targets) == 0:
+        apples = spawn_bonus_apples(width, height, real_targets, forbidden, desired_total=12)
+    elif len(real_targets) < 6:
+        apples = spawn_bonus_apples(width, height, real_targets, forbidden, desired_total=8)
+
+    targets = set(real_targets) | set(apples)
     eaten_at = {}
     for cell in snake:
         if cell in targets:
@@ -148,16 +239,9 @@ def simulate_snake(grid, max_len=MAX_LEN, max_steps=MAX_STEPS):
             eaten_at[cell] = 0
 
     frames = [list(snake)]
+    eaten_count = len(eaten_at)
 
-    # If the user has no active cells yet, do a short patrol so the animation still moves
-    if not targets:
-        for step in range(1, min(60, width - 3)):
-            nxt = (snake[0][0] + 1, snake[0][1])
-            snake = [nxt] + snake[:-1]
-            frames.append(list(snake))
-        return frames, eaten_at
-
-    for step in range(1, max_steps + 1):
+    for step in range(1, max_eat_steps + 1):
         if not targets:
             break
 
@@ -165,7 +249,7 @@ def simulate_snake(grid, max_len=MAX_LEN, max_steps=MAX_STEPS):
         blocked = set(snake[:-1])
         candidate = bfs_nearest_target(head, targets, blocked, width, height)
 
-        # Safety check: avoid stepping into a tight dead end when long
+        # Avoid stepping into a tight dead end while still eating
         if candidate is not None and len(snake) > 10:
             will_grow = candidate in targets and len(snake) < max_len
             future_body = set([candidate] + (snake if will_grow else snake[:-1]))
@@ -174,7 +258,6 @@ def simulate_snake(grid, max_len=MAX_LEN, max_steps=MAX_STEPS):
                 candidate = None
 
         if candidate is None:
-            # Fallback: pick legal move with the most open space
             best_move = None
             best_score = -1
             for nxt in neighbors(head, width, height):
@@ -196,6 +279,7 @@ def simulate_snake(grid, max_len=MAX_LEN, max_steps=MAX_STEPS):
         if will_eat:
             targets.remove(candidate)
             eaten_at[candidate] = step
+            eaten_count += 1
 
         if will_eat and len(snake) < max_len:
             snake = [candidate] + snake
@@ -204,43 +288,12 @@ def simulate_snake(grid, max_len=MAX_LEN, max_steps=MAX_STEPS):
 
         frames.append(list(snake))
 
-    return frames, eaten_at
+    bonk_target = seek_self_bonk(snake, frames, width, height)
+    return frames, eaten_at, apples, bonk_target, eaten_count
 
 
 def cell_center(x, y):
     return PAD_X + x * PITCH + CELL / 2.0, PAD_Y + y * PITCH + CELL / 2.0
-
-
-def lerp_color(c1, c2, t):
-    r = int(round(c1[0] + (c2[0] - c1[0]) * t))
-    g = int(round(c1[1] + (c2[1] - c1[1]) * t))
-    b = int(round(c1[2] + (c2[2] - c1[2]) * t))
-    return f"#{r:02x}{g:02x}{b:02x}"
-
-
-def reduce_keyframes(states):
-    """Drop intermediate frames where position moves linearly and visibility is unchanged."""
-    n = len(states)
-    if n <= 2:
-        return list(range(n))
-
-    kept = [0]
-    for i in range(1, n - 1):
-        px, py, pv = states[i - 1]
-        cx, cy, cv = states[i]
-        nx, ny, nv = states[i + 1]
-
-        if pv != cv or cv != nv:
-            kept.append(i)
-            continue
-
-        dx1, dy1 = cx - px, cy - py
-        dx2, dy2 = nx - cx, ny - cy
-        if dx1 != dx2 or dy1 != dy2:
-            kept.append(i)
-
-    kept.append(n - 1)
-    return kept
 
 
 def direction_angle(p_from, p_to):
@@ -257,25 +310,47 @@ def direction_angle(p_from, p_to):
     return 0
 
 
-def build_svg(grid, frames, eaten_at, theme_name):
+def format_keytimes(times, total_dur):
+    """Normalize times to [0, 1] with strictly increasing 5-decimal values for Safari SMIL."""
+    raw = [max(0.0, min(1.0, t / total_dur)) for t in times]
+    raw[0] = 0.0
+    raw[-1] = 1.0
+    out = [0.0]
+    for i in range(1, len(raw) - 1):
+        val = max(raw[i], out[-1] + 0.00002)
+        val = min(val, 0.99998)
+        out.append(val)
+    if len(raw) > 1:
+        out.append(1.0)
+    return ";".join(f"{v:.5f}" for v in out)
+
+
+def polyline_str(coords, max_seg):
+    pts = list(coords)
+    while len(pts) < max_seg:
+        pts.append(pts[-1])
+    return " ".join(f"{x:.1f},{y:.1f}" for x, y in pts)
+
+
+def build_svg(grid, frames, eaten_at, apples, bonk_target, eaten_count, theme_name):
     theme = THEMES[theme_name]
     height = len(grid)
     width = len(grid[0])
     svg_w = PAD_X * 2 + width * PITCH
     svg_h = PAD_Y * 2 + height * PITCH
 
-    total_frames = len(frames)
-    denom = max(1, total_frames - 1)
-    duration = max(12.0, min(38.0, total_frames * 0.085))
+    move_frames = len(frames)
+    step_dur = max(0.065, min(0.11, 18.0 / max(1, move_frames - 1)))
+    t_move = (move_frames - 1) * step_dur
+    t_bonk_peak = t_move + 0.09
+    t_bonk_recoil = t_move + 0.20
+    t_gameover = 3.20
+    t_total = t_move + t_gameover
+
     max_seg = max(len(f) for f in frames)
 
-    css_rules = [
-        f".tongue {{ animation: tongue-flicker 0.85s ease-in-out infinite; transform-origin: 7px 0px; }}",
-        "@keyframes tongue-flicker { 0%, 60%, 100% { transform: scaleX(0.25); opacity: 0.2; } 72%, 88% { transform: scaleX(1.05); opacity: 1; } }",
-    ]
-
     # 1. Grid cells (fade to empty color when eaten)
-    cell_rects = []
+    cell_elements = []
     empty_color = theme["levels"][0]
     for y in range(height):
         for x in range(width):
@@ -284,132 +359,175 @@ def build_svg(grid, frames, eaten_at, theme_name):
             ry = PAD_Y + y * PITCH
             base_color = theme["levels"][lvl]
             if (x, y) in eaten_at and lvl > 0:
-                eat_step = eaten_at[(x, y)]
-                pct = (eat_step / denom) * 100.0
-                p_before = max(0.0, pct - 0.05)
-                cls = f"c-{x}-{y}"
-                css_rules.append(
-                    f".{cls} {{ animation: k-{cls} {duration:.2f}s linear infinite; }}"
-                )
-                css_rules.append(
-                    f"@keyframes k-{cls} {{"
-                    f"0%, {p_before:.2f}% {{ fill: {base_color}; }} "
-                    f"{pct:.2f}%, 99.4% {{ fill: {empty_color}; }} "
-                    f"100% {{ fill: {base_color}; }}"
-                    f"}}"
-                )
-                cell_rects.append(
-                    f'  <rect class="{cls}" x="{rx}" y="{ry}" width="{CELL}" height="{CELL}" rx="2.5" fill="{base_color}" />'
+                t_eat = eaten_at[(x, y)] * step_dur
+                kt = format_keytimes([0.0, max(0.001, t_eat), t_total - 0.05, t_total], t_total)
+                cell_elements.append(
+                    f'  <rect x="{rx}" y="{ry}" width="{CELL}" height="{CELL}" rx="2.5" fill="{base_color}">'
+                    f'<animate attributeName="fill" values="{base_color};{empty_color};{empty_color};{base_color}" '
+                    f'keyTimes="{kt}" calcMode="discrete" dur="{t_total:.2f}s" repeatCount="indefinite" />'
+                    f"</rect>"
                 )
             else:
-                cell_rects.append(
+                cell_elements.append(
                     f'  <rect x="{rx}" y="{ry}" width="{CELL}" height="{CELL}" rx="2.5" fill="{base_color}" />'
                 )
 
-    # 2. Body segments (rendered tail-to-neck so head sits on top)
-    body_elements = []
-    for seg_idx in range(max_seg - 1, 0, -1):
-        states = []
-        for f in frames:
-            if seg_idx < len(f):
-                gx, gy = f[seg_idx]
-                cx, cy = cell_center(gx, gy)
-                states.append((cx, cy, 1))
-            else:
-                gx, gy = f[-1]
-                cx, cy = cell_center(gx, gy)
-                states.append((cx, cy, 0))
-
-        kept = reduce_keyframes(states)
-        kf_parts = []
-        for idx in kept:
-            cx, cy, vis = states[idx]
-            pct = (idx / denom) * 100.0
-            kf_parts.append(
-                f"{pct:.2f}% {{ transform: translate({cx:.1f}px, {cy:.1f}px); opacity: {vis}; }}"
-            )
-
-        frac = seg_idx / max(1, max_seg - 1)
-        radius = 7.1 - 3.6 * (frac ** 1.55)
-        color = lerp_color(theme["body_start"], theme["body_end"], frac)
-        scale_dot = theme["head_highlight"] if seg_idx % 2 == 1 else theme["body_end"]
-        scale_color = scale_dot if isinstance(scale_dot, str) else lerp_color(theme["body_start"], theme["body_end"], min(1.0, frac + 0.15))
-
-        cls = f"s{seg_idx}"
-        css_rules.append(f".{cls} {{ animation: k-{cls} {duration:.2f}s linear infinite; }}")
-        css_rules.append(f"@keyframes k-{cls} {{ {' '.join(kf_parts)} }}")
-
-        if radius >= 4.8:
-            body_elements.append(
-                f'  <g class="{cls}">'
-                f'<circle cx="0" cy="0" r="{radius:.2f}" fill="{color}" />'
-                f'<circle cx="0" cy="0" r="{radius * 0.32:.2f}" fill="{scale_color}" opacity="0.35" />'
-                f"</g>"
+    # 2. Bonus apples (shown when contributions are 0 or sparse)
+    apple_elements = []
+    for (ax, ay) in sorted(apples):
+        cx, cy = cell_center(ax, ay)
+        if (ax, ay) in eaten_at:
+            t_eat = eaten_at[(ax, ay)] * step_dur
+            kt = format_keytimes([0.0, max(0.001, t_eat), t_total - 0.05, t_total], t_total)
+            anim = (
+                f'<animate attributeName="opacity" values="1;0;0;1" '
+                f'keyTimes="{kt}" calcMode="discrete" dur="{t_total:.2f}s" repeatCount="indefinite" />'
             )
         else:
-            body_elements.append(
-                f'  <g class="{cls}"><circle cx="0" cy="0" r="{radius:.2f}" fill="{color}" /></g>'
-            )
+            anim = ""
+        apple_elements.append(
+            f'  <g>{anim}'
+            f'<circle cx="{cx:.1f}" cy="{cy + 0.6:.1f}" r="4.2" fill="{theme["apple"]}" />'
+            f'<ellipse cx="{cx + 1.2:.1f}" cy="{cy - 4.0:.1f}" rx="2.0" ry="1.1" transform="rotate(-25 {cx + 1.2:.1f} {cy - 4.0:.1f})" fill="{theme["apple_leaf"]}" />'
+            f"</g>"
+        )
 
-    # 3. Head position (smooth linear translation) & rotation (step-end so it never spins 270deg)
-    head_states = []
+    # 3. Solid continuous snake body (<polyline> animated via SMIL points)
+    last_frame = frames[-1]
+    last_head_xy = cell_center(*last_frame[0])
+    bonk_xy = cell_center(*bonk_target)
+    lunge_xy = (
+        last_head_xy[0] + (bonk_xy[0] - last_head_xy[0]) * 0.42,
+        last_head_xy[1] + (bonk_xy[1] - last_head_xy[1]) * 0.42,
+    )
+    impact_xy = (
+        (last_head_xy[0] + bonk_xy[0]) / 2.0,
+        (last_head_xy[1] + bonk_xy[1]) / 2.0,
+    )
+
+    body_times = [i * step_dur for i in range(move_frames)] + [t_bonk_peak, t_bonk_recoil, t_total]
+    body_values = []
+    for f in frames:
+        coords = [cell_center(x, y) for (x, y) in f]
+        body_values.append(polyline_str(coords, max_seg))
+
+    last_coords = [cell_center(x, y) for (x, y) in last_frame]
+    lunge_coords = [lunge_xy] + last_coords[1:]
+    body_values.append(polyline_str(lunge_coords, max_seg))
+    body_values.append(polyline_str(last_coords, max_seg))
+    body_values.append(polyline_str(last_coords, max_seg))
+
+    body_kt = format_keytimes(body_times, t_total)
+    body_vals_str = ";".join(body_values)
+
+    # 4. Head translation + discrete rotation
+    head_pos_vals = [f"{cell_center(*f[0])[0]:.1f} {cell_center(*f[0])[1]:.1f}" for f in frames]
+    head_pos_vals.append(f"{lunge_xy[0]:.1f} {lunge_xy[1]:.1f}")
+    head_pos_vals.append(f"{last_head_xy[0]:.1f} {last_head_xy[1]:.1f}")
+    head_pos_vals.append(f"{last_head_xy[0]:.1f} {last_head_xy[1]:.1f}")
+
     head_angles = []
     for t, f in enumerate(frames):
-        cx, cy = cell_center(*f[0])
-        head_states.append((cx, cy, 1))
-        if t + 1 < total_frames:
-            ang = direction_angle(f[0], frames[t + 1][0])
-        elif len(f) > 1:
-            ang = direction_angle(f[1], f[0])
+        if t + 1 < move_frames:
+            head_angles.append(direction_angle(f[0], frames[t + 1][0]))
         else:
-            ang = 0
-        head_angles.append(ang)
+            head_angles.append(direction_angle(f[0], bonk_target))
 
-    head_kept = reduce_keyframes(head_states)
-    head_pos_kf = " ".join(
-        f"{(i / denom) * 100.0:.2f}% {{ transform: translate({head_states[i][0]:.1f}px, {head_states[i][1]:.1f}px); }}"
-        for i in head_kept
-    )
-    css_rules.append(f".head-pos {{ animation: k-head-pos {duration:.2f}s linear infinite; }}")
-    css_rules.append(f"@keyframes k-head-pos {{ {head_pos_kf} }}")
-
-    rot_stops = [0]
-    for t in range(1, total_frames):
+    rot_times = [0.0]
+    rot_vals = [str(head_angles[0])]
+    for t in range(1, move_frames):
         if head_angles[t] != head_angles[t - 1]:
-            rot_stops.append(t)
-    if rot_stops[-1] != total_frames - 1:
-        rot_stops.append(total_frames - 1)
+            rot_times.append(t * step_dur)
+            rot_vals.append(str(head_angles[t]))
+    rot_times.append(t_total)
+    rot_vals.append(rot_vals[-1])
+    rot_kt = format_keytimes(rot_times, t_total)
 
-    head_rot_kf = " ".join(
-        f"{(i / denom) * 100.0:.2f}% {{ transform: rotate({head_angles[i]}deg); }}"
-        for i in rot_stops
+    # 5. Arcade blink / fade-out of snake after bonk
+    blink_times = [
+        0.0,
+        t_bonk_recoil + 0.05,
+        t_bonk_recoil + 0.22,
+        t_bonk_recoil + 0.39,
+        t_bonk_recoil + 0.56,
+        t_bonk_recoil + 0.73,
+        t_bonk_recoil + 0.90,
+        t_bonk_recoil + 1.10,
+        t_total - 0.05,
+        t_total,
+    ]
+    blink_vals = "1;1;0.18;1;0.18;1;0.18;0;0;1"
+    blink_kt = format_keytimes(blink_times, t_total)
+
+    # Alive eyes vs X-eyes switch at bonk impact
+    eye_kt = format_keytimes([0.0, t_bonk_peak, t_total - 0.05, t_total], t_total)
+
+    # Impact star burst at collision point
+    spark_kt = format_keytimes(
+        [0.0, t_bonk_peak - 0.01, t_bonk_peak, t_bonk_peak + 0.45, t_bonk_peak + 0.75, t_total],
+        t_total,
     )
-    css_rules.append(f".head-rot {{ animation: k-head-rot {duration:.2f}s step-end infinite; }}")
-    css_rules.append(f"@keyframes k-head-rot {{ {head_rot_kf} }}")
 
-    head_svg = f"""  <g class="head-pos">
-    <g class="head-rot">
-      <path class="tongue" d="M 7 0 L 13 0 L 16 -2.4 M 13 0 L 16 2.4" stroke="{theme['tongue']}" stroke-width="1.35" fill="none" stroke-linecap="round" stroke-linejoin="round" />
-      <ellipse cx="1" cy="0" rx="8.2" ry="6.7" fill="{theme['head']}" />
-      <ellipse cx="-1.2" cy="0" rx="3.4" ry="2.6" fill="{theme['head_highlight']}" opacity="0.45" />
-      <circle cx="3.6" cy="-3.1" r="2.1" fill="{theme['eye_white']}" />
-      <circle cx="4.3" cy="-3.1" r="1.05" fill="{theme['eye_pupil']}" />
-      <circle cx="3.6" cy="3.1" r="2.1" fill="{theme['eye_white']}" />
-      <circle cx="4.3" cy="3.1" r="1.05" fill="{theme['eye_pupil']}" />
-    </g>
-  </g>"""
+    # Game Over banner fade in/out
+    banner_kt = format_keytimes(
+        [0.0, t_bonk_recoil + 0.30, t_bonk_recoil + 0.55, t_total - 0.45, t_total - 0.15, t_total],
+        t_total,
+    )
+
+    cx_mid = svg_w / 2.0
+    cy_mid = svg_h / 2.0
+    score_label = f"SCORE: {eaten_count}  ·  LEN: {max_seg}"
 
     svg_parts = [
-        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {svg_w} {svg_h}" width="{svg_w}" height="{svg_h}" role="img" aria-label="Growing GitHub contribution snake">',
+        f'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 {svg_w} {svg_h}" width="{svg_w}" height="{svg_h}" role="img" aria-label="Blue growing GitHub contribution snake with game over animation">',
         "  <style>",
-        *[f"    {rule}" for rule in css_rules],
+        "    .tongue { animation: tongue-flicker 0.8s ease-in-out infinite; transform-origin: 6px 0px; }",
+        "    @keyframes tongue-flicker { 0%, 60%, 100% { transform: scaleX(0.2); opacity: 0.2; } 72%, 88% { transform: scaleX(1); opacity: 1; } }",
+        "    .go-title { font: 800 18px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; letter-spacing: 2.5px; }",
+        "    .go-sub { font: 600 11px ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; letter-spacing: 1px; }",
         "  </style>",
         "  <g>",
-        *cell_rects,
+        *cell_elements,
+        *apple_elements,
         "  </g>",
         "  <g>",
-        *body_elements,
-        head_svg,
+        f'    <animate attributeName="opacity" values="{blink_vals}" keyTimes="{blink_kt}" dur="{t_total:.2f}s" repeatCount="indefinite" />',
+        f'    <polyline fill="none" stroke="{theme["body"]}" stroke-width="10.4" stroke-linecap="round" stroke-linejoin="round" points="{body_values[0]}">',
+        f'      <animate attributeName="points" values="{body_vals_str}" keyTimes="{body_kt}" dur="{t_total:.2f}s" repeatCount="indefinite" />',
+        "    </polyline>",
+        "    <g>",
+        f'      <animateTransform attributeName="transform" type="translate" values="{";".join(head_pos_vals)}" keyTimes="{body_kt}" dur="{t_total:.2f}s" repeatCount="indefinite" />',
+        "      <g>",
+        f'        <animateTransform attributeName="transform" type="rotate" values="{";".join(rot_vals)}" keyTimes="{rot_kt}" calcMode="discrete" dur="{t_total:.2f}s" repeatCount="indefinite" />',
+        "        <g>",
+        f'          <animate attributeName="opacity" values="1;0;0;1" keyTimes="{eye_kt}" calcMode="discrete" dur="{t_total:.2f}s" repeatCount="indefinite" />',
+        f'          <path class="tongue" d="M 6 0 L 12 0 L 15 -2.2 M 12 0 L 15 2.2" stroke="{theme["tongue"]}" stroke-width="1.35" fill="none" stroke-linecap="round" stroke-linejoin="round" />',
+        "        </g>",
+        f'        <rect x="-6.0" y="-5.6" width="13.2" height="11.2" rx="4.6" fill="{theme["head"]}" />',
+        f'        <rect x="-3.2" y="-2.2" width="5.2" height="4.4" rx="2.0" fill="{theme["head_highlight"]}" opacity="0.35" />',
+        "        <g>",
+        f'          <animate attributeName="opacity" values="1;0;0;1" keyTimes="{eye_kt}" calcMode="discrete" dur="{t_total:.2f}s" repeatCount="indefinite" />',
+        f'          <circle cx="3.2" cy="-2.8" r="1.9" fill="{theme["eye_white"]}" />',
+        f'          <circle cx="3.9" cy="-2.8" r="0.95" fill="{theme["eye_pupil"]}" />',
+        f'          <circle cx="3.2" cy="2.8" r="1.9" fill="{theme["eye_white"]}" />',
+        f'          <circle cx="3.9" cy="2.8" r="0.95" fill="{theme["eye_pupil"]}" />',
+        "        </g>",
+        '        <g opacity="0">',
+        f'          <animate attributeName="opacity" values="0;1;1;0" keyTimes="{eye_kt}" calcMode="discrete" dur="{t_total:.2f}s" repeatCount="indefinite" />',
+        f'          <path d="M 1.8 -4.0 L 4.4 -1.4 M 4.4 -4.0 L 1.8 -1.4 M 1.8 1.4 L 4.4 4.0 M 4.4 1.4 L 1.8 4.0" stroke="{theme["x_eye"]}" stroke-width="1.4" stroke-linecap="round" />',
+        "        </g>",
+        "      </g>",
+        "    </g>",
+        "  </g>",
+        f'  <g transform="translate({impact_xy[0]:.1f} {impact_xy[1]:.1f})" opacity="0">',
+        f'    <animate attributeName="opacity" values="0;0;1;1;0;0" keyTimes="{spark_kt}" dur="{t_total:.2f}s" repeatCount="indefinite" />',
+        f'    <path d="M 0 -11 L 2.2 -3.2 L 10 -6 L 4.2 0 L 10 6 L 2.2 3.2 L 0 11 L -2.2 3.2 L -10 6 L -4.2 0 L -10 -6 L -2.2 -3.2 Z" fill="{theme["spark"]}" />',
+        "  </g>",
+        f'  <g opacity="0">',
+        f'    <animate attributeName="opacity" values="0;0;0.96;0.96;0;0" keyTimes="{banner_kt}" dur="{t_total:.2f}s" repeatCount="indefinite" />',
+        f'    <rect x="{cx_mid - 118:.1f}" y="{cy_mid - 29:.1f}" width="236" height="58" rx="10" fill="{theme["banner_bg"]}" stroke="{theme["banner_border"]}" stroke-width="2" />',
+        f'    <text x="{cx_mid:.1f}" y="{cy_mid - 4:.1f}" text-anchor="middle" fill="{theme["banner_title"]}" class="go-title">GAME OVER</text>',
+        f'    <text x="{cx_mid:.1f}" y="{cy_mid + 16:.1f}" text-anchor="middle" fill="{theme["banner_sub"]}" class="go-sub">{score_label}</text>',
         "  </g>",
         "</svg>",
     ]
@@ -424,11 +542,11 @@ def main():
         sys.exit(1)
 
     grid = fetch_contributions(username, token)
-    frames, eaten_at = simulate_snake(grid)
+    frames, eaten_at, apples, bonk_target, eaten_count = simulate_snake(grid)
 
     os.makedirs("dist", exist_ok=True)
-    light_svg = build_svg(grid, frames, eaten_at, "light")
-    dark_svg = build_svg(grid, frames, eaten_at, "dark")
+    light_svg = build_svg(grid, frames, eaten_at, apples, bonk_target, eaten_count, "light")
+    dark_svg = build_svg(grid, frames, eaten_at, apples, bonk_target, eaten_count, "dark")
 
     with open("dist/github-contribution-grid-snake.svg", "w", encoding="utf-8") as f:
         f.write(light_svg)
@@ -436,8 +554,8 @@ def main():
         f.write(dark_svg)
 
     print(
-        f"Generated snake SVGs for {username}: {len(frames)} steps, "
-        f"{len(eaten_at)} cells eaten, max length {max(len(fr) for fr in frames)}."
+        f"Generated blue snake SVGs for {username}: {len(frames)} steps, "
+        f"{eaten_count} eaten ({len(apples)} bonus apples), max length {max(len(fr) for fr in frames)}."
     )
 
 
