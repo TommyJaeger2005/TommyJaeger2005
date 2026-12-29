@@ -1,16 +1,30 @@
-## Hi there 👋
+<div align="center">
+  <a href="https://TommyJaeger.com">
+    <img src="./assets/header.svg" alt="Tommy Jaeger animated terminal header" width="100%" />
+  </a>
 
-<!--
-**TommyJaeger2005/TommyJaeger2005** is a ✨ _special_ ✨ repository because its `README.md` (this file) appears on your GitHub profile.
+  <p>
+    <a href="https://TommyJaeger.com"><strong>Portfolio (TommyJaeger.com)</strong></a>
+    &nbsp;·&nbsp;
+    <a href="https://www.linkedin.com/in/thomas-jaeger-87b441331"><strong>LinkedIn</strong></a>
+    &nbsp;·&nbsp;
+    <a href="https://github.com/TommyJaeger2005"><strong>GitHub</strong></a>
+  </p>
+</div>
 
-Here are some ideas to get you started:
+---
 
-- 🔭 I’m currently working on ...
-- 🌱 I’m currently learning ...
-- 👯 I’m looking to collaborate on ...
-- 🤔 I’m looking for help with ...
-- 💬 Ask me about ...
-- 📫 How to reach me: ...
-- 😄 Pronouns: ...
-- ⚡ Fun fact: ...
--->
+### About Me
+
+- Computer Science student with a Cybersecurity minor at **Grand Canyon University**
+- Currently building **GroupCommunication** — a cross-platform mobile app for school teams & game scheduling (`React Native`, `Expo`, `TypeScript`, `Java Spring Boot`, `PostgreSQL` on `GCP`)
+- Researching AI/ML & BCI projects with **Canyon Artificial Intelligence Research (CAIR)** and practicing offensive/defensive security on **Hack The Box**
+- Exploring multi-agent AI workflows, CI/CD automation, and automated mobile UI testing with **Maestro**
+
+---
+
+### Tech Stack
+
+- **Mobile & Frontend:** TypeScript, React Native, Expo, HTML/CSS
+- **Backend & Data:** Java, Spring Boot, Spring Security, REST APIs, PostgreSQL, Python
+- **Cloud & DevOps:** Google Cloud Platform (GCP), GitHub Actions, Cloudflare Pages & Workers, Maestro
