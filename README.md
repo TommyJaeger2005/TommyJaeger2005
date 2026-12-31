@@ -9,6 +9,8 @@
     <a href="https://www.linkedin.com/in/thomas-jaeger-87b441331"><img src="./assets/btn-linkedin.svg" alt="LinkedIn" height="36" /></a>
     &nbsp;
     <a href="https://github.com/TommyJaeger2005"><img src="./assets/btn-github.svg" alt="GitHub" height="36" /></a>
+    &nbsp;
+    <a href="https://x.com/TommyJaeger_"><img src="./assets/btn-x.svg" alt="X" height="36" /></a>
   </p>
 </div>
 
